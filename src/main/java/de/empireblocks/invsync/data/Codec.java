@@ -32,7 +32,11 @@ public final class Codec {
     private static final int ITEMS_MAGIC = 0x494E5601;
     private static final int SNAPSHOT_MAGIC = 0x494E5330;
     private static final int POTIONS_MAGIC = 0x494E5040;
-    private static final int FORMAT_VERSION = 1;
+
+    private static final int ITEMS_FORMAT = 1;
+    private static final int POTIONS_FORMAT = 1;
+    /** 2 added the status block (absorption, exhaustion, air, fire, fall distance). */
+    private static final int SNAPSHOT_FORMAT = 2;
 
     private Codec() {
     }
@@ -43,7 +47,7 @@ public final class Codec {
         ByteArrayOutputStream buffer = new ByteArrayOutputStream();
         try (DataOutputStream out = new DataOutputStream(new GZIPOutputStream(buffer))) {
             out.writeInt(ITEMS_MAGIC);
-            out.writeInt(FORMAT_VERSION);
+            out.writeInt(ITEMS_FORMAT);
             out.writeInt(items.length);
             for (ItemStack item : items) {
                 if (item == null || item.getType().isAir()) {
@@ -69,7 +73,7 @@ public final class Codec {
                 throw new CodecException("Not an InvSYNC item payload");
             }
             int format = in.readInt();
-            if (format > FORMAT_VERSION) {
+            if (format > ITEMS_FORMAT) {
                 throw new CodecException("Item payload was written by a newer InvSYNC version (format " + format + ")");
             }
             int slots = in.readInt();
@@ -109,7 +113,7 @@ public final class Codec {
         ByteArrayOutputStream buffer = new ByteArrayOutputStream();
         try (DataOutputStream out = new DataOutputStream(new GZIPOutputStream(buffer))) {
             out.writeInt(POTIONS_MAGIC);
-            out.writeInt(FORMAT_VERSION);
+            out.writeInt(POTIONS_FORMAT);
             out.writeInt(effects.size());
             for (PotionEffect effect : effects) {
                 out.writeUTF(effect.getType().getKey().toString());
@@ -135,7 +139,7 @@ public final class Codec {
                 throw new CodecException("Not an InvSYNC potion payload");
             }
             int format = in.readInt();
-            if (format > FORMAT_VERSION) {
+            if (format > POTIONS_FORMAT) {
                 throw new CodecException("Potion payload was written by a newer InvSYNC version");
             }
             int count = in.readInt();
@@ -175,7 +179,7 @@ public final class Codec {
         ByteArrayOutputStream buffer = new ByteArrayOutputStream();
         try (DataOutputStream out = new DataOutputStream(buffer)) {
             out.writeInt(SNAPSHOT_MAGIC);
-            out.writeInt(FORMAT_VERSION);
+            out.writeInt(SNAPSHOT_FORMAT);
             out.writeInt(snapshot.dataVersion);
             out.writeLong(snapshot.capturedAt);
             writeBlock(out, snapshot.inventory);
@@ -191,6 +195,14 @@ public final class Codec {
             out.writeInt(snapshot.foodLevel);
             out.writeFloat(snapshot.saturation);
             out.writeUTF(snapshot.gameMode == null ? "" : snapshot.gameMode);
+            out.writeBoolean(snapshot.hasStatus);
+            if (snapshot.hasStatus) {
+                out.writeDouble(snapshot.absorption);
+                out.writeFloat(snapshot.exhaustion);
+                out.writeInt(snapshot.remainingAir);
+                out.writeInt(snapshot.fireTicks);
+                out.writeFloat(snapshot.fallDistance);
+            }
         } catch (IOException e) {
             throw new CodecException("Could not encode snapshot", e);
         }
@@ -206,7 +218,7 @@ public final class Codec {
                 throw new CodecException("Not an InvSYNC snapshot payload");
             }
             int format = in.readInt();
-            if (format > FORMAT_VERSION) {
+            if (format > SNAPSHOT_FORMAT) {
                 throw new CodecException("Snapshot was written by a newer InvSYNC version");
             }
             PlayerSnapshot snapshot = new PlayerSnapshot();
@@ -226,6 +238,15 @@ public final class Codec {
             snapshot.saturation = in.readFloat();
             String gameMode = in.readUTF();
             snapshot.gameMode = gameMode.isEmpty() ? null : gameMode;
+            // Rows written before format 2 carry no status block.
+            if (format >= 2 && in.readBoolean()) {
+                snapshot.hasStatus = true;
+                snapshot.absorption = in.readDouble();
+                snapshot.exhaustion = in.readFloat();
+                snapshot.remainingAir = in.readInt();
+                snapshot.fireTicks = in.readInt();
+                snapshot.fallDistance = in.readFloat();
+            }
             return snapshot;
         } catch (CodecException e) {
             throw e;

@@ -8,9 +8,10 @@ Author: LucasTHCR - <https://dc.gg/paperstream>
 
 ## What it does
 
-Shares inventory, armour, offhand, ender chest, XP, health, hunger and potion
-effects between any number of servers through one MySQL database. Every part can
-be switched off individually.
+Shares inventory, armour, offhand, ender chest, XP, health, hunger, potion
+effects and status values (absorption, exhaustion, air, burning, fall distance)
+between any number of servers through one MySQL database. Every part can be
+switched off individually.
 
 Custom and modded items are stored through the server's own item format, so full
 NBT and component data survives. No ProtocolLib, no extra dependency.
@@ -105,6 +106,7 @@ and relocated, so the jar has no external dependencies.
 - Ender chest size is assumed to be the vanilla 27 slots. Plugins that resize it
   are not accounted for.
 - Economy balances, homes and similar plugin data are not synchronised. InvSYNC
-  covers player state that Minecraft itself tracks.
+  covers player state that Minecraft itself tracks. For money, point the economy
+  plugin at a shared database instead. See `docs/vault-economy-plan.md`.
 - Folia is not supported. Scheduling is confined to a few call sites, so adding
   it later is not a rewrite.

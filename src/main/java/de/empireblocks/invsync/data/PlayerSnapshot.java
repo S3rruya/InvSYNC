@@ -46,6 +46,14 @@ public final class PlayerSnapshot {
 
     public String gameMode;
 
+    /** False when the status block was not captured, so it is never applied as zeroes. */
+    public boolean hasStatus;
+    public double absorption;
+    public float exhaustion;
+    public int remainingAir;
+    public int fireTicks;
+    public float fallDistance;
+
     private ItemStack[] decodedInventory;
     private ItemStack[] decodedArmor;
     private ItemStack[] decodedOffhand;
@@ -85,6 +93,15 @@ public final class PlayerSnapshot {
         snapshot.foodLevel = player.getFoodLevel();
         snapshot.saturation = player.getSaturation();
         snapshot.gameMode = player.getGameMode().name();
+
+        if (settings.syncStatus) {
+            snapshot.hasStatus = true;
+            snapshot.absorption = player.getAbsorptionAmount();
+            snapshot.exhaustion = player.getExhaustion();
+            snapshot.remainingAir = player.getRemainingAir();
+            snapshot.fireTicks = player.getFireTicks();
+            snapshot.fallDistance = player.getFallDistance();
+        }
         return snapshot;
     }
 
@@ -150,6 +167,15 @@ public final class PlayerSnapshot {
         if (settings.syncHunger) {
             player.setFoodLevel(Math.min(Math.max(foodLevel, 0), 20));
             player.setSaturation(Math.max(saturation, 0f));
+        }
+
+        if (settings.syncStatus && hasStatus) {
+            player.setAbsorptionAmount(Math.max(0.0, absorption));
+            player.setExhaustion(Math.max(0f, exhaustion));
+            player.setRemainingAir(Math.min(Math.max(remainingAir, 0), player.getMaximumAir()));
+            player.setFireTicks(Math.max(0, fireTicks));
+            // Kept on purpose: it closes the logout trick against fall damage.
+            player.setFallDistance(Math.max(0f, fallDistance));
         }
 
         if (settings.syncGamemode && gameMode != null) {

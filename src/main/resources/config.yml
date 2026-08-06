@@ -44,6 +44,13 @@ sync:
   health: true
   hunger: true
   potion-effects: true
+
+  # Absorption hearts, exhaustion (the hidden hunger counter),
+  # remaining air, burning time and fall distance.
+  # Fall distance is included on purpose: it closes the trick
+  # of logging out mid-fall to avoid the damage.
+  status: true
+
   # Off by default: most networks run different gamemodes
   # per server (lobby = adventure, survival = survival).
   gamemode: false

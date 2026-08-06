@@ -36,6 +36,7 @@ public final class Settings {
     public final boolean syncHealth;
     public final boolean syncHunger;
     public final boolean syncPotions;
+    public final boolean syncStatus;
     public final boolean syncGamemode;
 
     public final long ownershipWaitMs;
@@ -81,6 +82,7 @@ public final class Settings {
         this.syncHealth = c.getBoolean("sync.health", true);
         this.syncHunger = c.getBoolean("sync.hunger", true);
         this.syncPotions = c.getBoolean("sync.potion-effects", true);
+        this.syncStatus = c.getBoolean("sync.status", true);
         this.syncGamemode = c.getBoolean("sync.gamemode", false);
 
         this.ownershipWaitMs = Math.max(0L, c.getLong("ownership.wait-ms", 3000L));
