@@ -1,0 +1,53 @@
+name: InvSYNC
+version: "${project.version}"
+main: de.empireblocks.invsync.InvSync
+api-version: "1.21"
+author: LucasTHCR
+website: https://dc.gg/paperstream
+description: "Cross-server player data synchronisation over MySQL"
+
+commands:
+  invsync:
+    description: InvSYNC administration
+    usage: /invsync <status|save|unlock|snapshots|restore|reload>
+    permission: invsync.admin
+    aliases: [isync, invs]
+
+permissions:
+  invsync.sync:
+    description: "Player data is synchronised. Remove to exclude a player."
+    default: true
+
+  invsync.bypass:
+    description: "Player data is never synchronised (overrides invsync.sync)."
+    default: false
+
+  invsync.admin:
+    description: "Access to all /invsync subcommands."
+    default: op
+    children:
+      invsync.admin.status: true
+      invsync.admin.save: true
+      invsync.admin.unlock: true
+      invsync.admin.snapshots: true
+      invsync.admin.restore: true
+      invsync.admin.reload: true
+
+  invsync.admin.status:
+    description: "Use /invsync status"
+    default: op
+  invsync.admin.save:
+    description: "Use /invsync save"
+    default: op
+  invsync.admin.unlock:
+    description: "Use /invsync unlock"
+    default: op
+  invsync.admin.snapshots:
+    description: "Use /invsync snapshots"
+    default: op
+  invsync.admin.restore:
+    description: "Use /invsync restore"
+    default: op
+  invsync.admin.reload:
+    description: "Use /invsync reload"
+    default: op

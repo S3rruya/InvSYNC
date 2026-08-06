@@ -1,0 +1,168 @@
+# =========================================================
+#  InvSYNC
+#  Cross-server player data synchronisation over MySQL
+#  Author: LucasTHCR   -   https://dc.gg/paperstream
+# =========================================================
+
+# ---------------------------------------------------------
+#  Server identity
+#  Every server sharing the database MUST have its own id.
+#  Leave empty to derive one from the machine + server port.
+#  The id is used to track which server currently owns a
+#  player's data, so make it stable across restarts.
+# ---------------------------------------------------------
+server-id: ""
+
+# ---------------------------------------------------------
+#  Database
+#  Create the database yourself, InvSYNC creates the tables.
+# ---------------------------------------------------------
+database:
+  host: "127.0.0.1"
+  port: 3306
+  name: "invsync"
+  user: "root"
+  password: "changeme"
+  table-prefix: "invsync_"
+  ssl: false
+  # Connection pool. 4-6 is plenty for a single Minecraft server.
+  pool-size: 6
+  # Milliseconds to wait for a free connection before failing.
+  connection-timeout: 5000
+
+# ---------------------------------------------------------
+#  What gets synchronised
+#  Anything disabled here is left untouched on join, and is
+#  not written to the database on quit.
+# ---------------------------------------------------------
+sync:
+  inventory: true
+  armor: true
+  offhand: true
+  enderchest: true
+  xp: true
+  health: true
+  hunger: true
+  potion-effects: true
+  # Off by default: most networks run different gamemodes
+  # per server (lobby = adventure, survival = survival).
+  gamemode: false
+
+# ---------------------------------------------------------
+#  Data ownership (the part that prevents item duping)
+#
+#  When a player leaves server A, A writes their data and
+#  releases ownership. Server B waits for that release
+#  before it loads anything. Without this, B can read the
+#  data before A has written it - that is how items get
+#  duplicated on network switches.
+#
+#  All of this happens during login, before the player
+#  enters the world. A player is never in-game holding an
+#  inventory that is about to be replaced.
+# ---------------------------------------------------------
+ownership:
+  # How long B waits for A to release the data, in ms.
+  # Covers proxy switches on a slow network. 3000 is safe.
+  wait-ms: 3000
+
+  # A lock older than this is considered abandoned (server
+  # crashed while holding it) and may be taken over.
+  # Must be clearly longer than wait-ms.
+  stale-after-ms: 60000
+
+  # What to do if the wait runs out and the other server
+  # still holds the data:
+  #   deny     - refuse the login, tell the player to retry
+  #              (safe: nothing is loaded, nothing is lost)
+  #   takeover - load the data anyway
+  #              (convenient, but can duplicate items)
+  on-timeout: deny
+
+# ---------------------------------------------------------
+#  Failure handling
+#  These decide what happens when data cannot be read or
+#  written. The defaults never destroy data.
+# ---------------------------------------------------------
+safety:
+  # Stored data exists but cannot be decoded (corrupt row,
+  # unknown item format).
+  #   deny  - refuse the login, keep the stored data intact
+  #   local - let the player in with their local inventory,
+  #           and do not overwrite the stored data
+  on-load-error: deny
+
+  # The database is unreachable during login.
+  #   deny          - refuse the login
+  #   allow-no-sync - let the player in, and do not save
+  #                   anything for that session
+  # Both are unpleasant. 'deny' is the default because a
+  # player let in without their data will otherwise have
+  # that empty state saved over their real data later.
+  on-database-error: deny
+
+  # Before remote data is applied, write the player's
+  # current local state to disk. Costs nothing and has
+  # saved more than one server.
+  local-backup-before-apply: true
+
+  # If a save cannot reach the database it is written to
+  # plugins/InvSYNC/pending/ and retried. Ownership is NOT
+  # released until the write succeeds, so the player cannot
+  # log in elsewhere with outdated data.
+  pending-retry-seconds: 60
+
+# ---------------------------------------------------------
+#  Periodic save
+#  Only protects against crashes. Normal quits always save.
+# ---------------------------------------------------------
+auto-save:
+  enabled: true
+  interval-minutes: 3
+  # Keep the console quiet.
+  log: false
+
+# ---------------------------------------------------------
+#  Snapshots
+#  Every save also stores a restorable copy.
+#  /invsync snapshots <player>
+#  /invsync restore <player> <id>
+# ---------------------------------------------------------
+snapshots:
+  enabled: true
+  # Copies kept per player. 0 disables snapshots.
+  keep-per-player: 10
+
+# ---------------------------------------------------------
+#  Maintenance
+#  Removes players who have not been seen in a long time.
+#  Runs 2 minutes after start, then once a day.
+# ---------------------------------------------------------
+maintenance:
+  enabled: false
+  inactive-days: 60
+
+# ---------------------------------------------------------
+#  Misc
+# ---------------------------------------------------------
+misc:
+  # Play a sound when the data has been applied.
+  sound-on-sync: true
+  # Verbose per-player logging. Only for troubleshooting.
+  debug: false
+
+# ---------------------------------------------------------
+#  Messages
+#  & colour codes. Set a message to '' to disable it.
+# ---------------------------------------------------------
+messages:
+  prefix: "&8[&bInvSYNC&8] &r"
+  sync-complete: "&aYour data has been synchronised."
+  load-error: "&cYour data could not be loaded. Your local inventory was kept and nothing was saved."
+  kick-database: "&cThe player database is unreachable.\n&7Please try again in a moment."
+  kick-locked: "&eYour data is still being saved by another server.\n&7Please reconnect in a few seconds."
+  kick-load-error: "&cYour data could not be loaded safely.\n&7Nothing was lost. Please contact the staff team."
+  kick-newer-data: "&cYour data was saved by a newer Minecraft version.\n&7Please contact the staff team."
+  no-permission: "&cYou do not have permission to do this."
+  player-not-found: "&cPlayer not found."
+  reload-complete: "&aConfiguration reloaded."

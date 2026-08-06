@@ -1,0 +1,87 @@
+package de.empireblocks.invsync.storage;
+
+import com.zaxxer.hikari.HikariConfig;
+import com.zaxxer.hikari.HikariDataSource;
+import de.empireblocks.invsync.config.Settings;
+
+import java.sql.Connection;
+import java.sql.SQLException;
+import java.sql.Statement;
+
+/**
+ * Connection pool and schema. A pool rather than one shared {@link Connection},
+ * because saves and loads run on async threads and JDBC connections are not
+ * safe to share.
+ */
+public final class Database {
+
+    private final Settings settings;
+    private final HikariDataSource source;
+
+    public Database(Settings settings) {
+        this.settings = settings;
+
+        HikariConfig config = new HikariConfig();
+        config.setPoolName("InvSYNC-pool");
+        config.setJdbcUrl(settings.jdbcUrl());
+        config.setUsername(settings.dbUser);
+        config.setPassword(settings.dbPassword);
+        config.setDriverClassName("de.empireblocks.invsync.libs.mysql.cj.jdbc.Driver");
+        config.setMaximumPoolSize(settings.poolSize);
+        config.setMinimumIdle(1);
+        config.setConnectionTimeout(settings.connectionTimeoutMs);
+        config.setMaxLifetime(600_000L);
+        config.setLeakDetectionThreshold(30_000L);
+        config.setInitializationFailTimeout(-1); // fail on first use, not on enable
+        this.source = new HikariDataSource(config);
+    }
+
+    public Connection connection() throws SQLException {
+        return source.getConnection();
+    }
+
+    public String playersTable() {
+        return settings.tablePrefix + "players";
+    }
+
+    public String snapshotsTable() {
+        return settings.tablePrefix + "snapshots";
+    }
+
+    /** Verifies the connection and creates the tables. Throws if the database is unusable. */
+    public void initialise() throws SQLException {
+        try (Connection connection = connection(); Statement statement = connection.createStatement()) {
+            statement.executeUpdate("""
+                    CREATE TABLE IF NOT EXISTS %s (
+                      uuid          CHAR(36)     NOT NULL PRIMARY KEY,
+                      name          VARCHAR(16)  NULL,
+                      revision      BIGINT       NOT NULL DEFAULT 0,
+                      data_version  INT          NOT NULL DEFAULT 0,
+                      holder        VARCHAR(64)  NULL,
+                      held_since    BIGINT       NULL,
+                      payload       MEDIUMBLOB   NULL,
+                      last_seen     BIGINT       NOT NULL DEFAULT 0,
+                      INDEX idx_holder (holder),
+                      INDEX idx_last_seen (last_seen)
+                    ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4
+                    """.formatted(playersTable()));
+
+            statement.executeUpdate("""
+                    CREATE TABLE IF NOT EXISTS %s (
+                      id          BIGINT       NOT NULL AUTO_INCREMENT PRIMARY KEY,
+                      uuid        CHAR(36)     NOT NULL,
+                      reason      VARCHAR(32)  NOT NULL,
+                      payload     MEDIUMBLOB   NOT NULL,
+                      created_at  BIGINT       NOT NULL,
+                      INDEX idx_uuid_created (uuid, created_at)
+                    ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4
+                    """.formatted(snapshotsTable()));
+        }
+    }
+
+    public void close() {
+        if (!source.isClosed()) {
+            source.close();
+        }
+    }
+}

@@ -1,0 +1,297 @@
+package de.empireblocks.invsync.command;
+
+import de.empireblocks.invsync.InvSync;
+import de.empireblocks.invsync.data.Codec;
+import de.empireblocks.invsync.data.CodecException;
+import de.empireblocks.invsync.data.PlayerSnapshot;
+import de.empireblocks.invsync.storage.LocalStore;
+import de.empireblocks.invsync.storage.PlayerStore;
+import de.empireblocks.invsync.sync.SyncService;
+import org.bukkit.Bukkit;
+import org.bukkit.command.Command;
+import org.bukkit.command.CommandExecutor;
+import org.bukkit.command.CommandSender;
+import org.bukkit.command.TabCompleter;
+import org.bukkit.entity.Player;
+
+import java.sql.SQLException;
+import java.time.Instant;
+import java.time.ZoneId;
+import java.time.format.DateTimeFormatter;
+import java.util.ArrayList;
+import java.util.Collections;
+import java.util.List;
+import java.util.Locale;
+import java.util.UUID;
+import java.util.logging.Level;
+
+public final class InvSyncCommand implements CommandExecutor, TabCompleter {
+
+    private static final List<String> SUBCOMMANDS =
+            List.of("status", "save", "unlock", "snapshots", "restore", "reload");
+
+    private static final DateTimeFormatter TIME =
+            DateTimeFormatter.ofPattern("yyyy-MM-dd HH:mm:ss").withZone(ZoneId.systemDefault());
+
+    private final InvSync plugin;
+    private final SyncService sync;
+    private final PlayerStore store;
+    private final LocalStore localStore;
+
+    public InvSyncCommand(InvSync plugin, SyncService sync, PlayerStore store, LocalStore localStore) {
+        this.plugin = plugin;
+        this.sync = sync;
+        this.store = store;
+        this.localStore = localStore;
+    }
+
+    @Override
+    public boolean onCommand(CommandSender sender, Command command, String label, String[] args) {
+        if (args.length == 0) {
+            sendHelp(sender);
+            return true;
+        }
+        String sub = args[0].toLowerCase(Locale.ROOT);
+        if (!SUBCOMMANDS.contains(sub)) {
+            sendHelp(sender);
+            return true;
+        }
+        if (!sender.hasPermission("invsync.admin." + sub)) {
+            plugin.messages().send(sender, "no-permission");
+            return true;
+        }
+        switch (sub) {
+            case "status" -> status(sender);
+            case "save" -> save(sender, args);
+            case "unlock" -> unlock(sender, args);
+            case "snapshots" -> snapshots(sender, args);
+            case "restore" -> restore(sender, args);
+            case "reload" -> {
+                plugin.reloadSettings();
+                plugin.messages().send(sender, "reload-complete");
+                sender.sendMessage(plugin.messages().text("&7Database settings and the server id are only read on startup."));
+            }
+            default -> sendHelp(sender);
+        }
+        return true;
+    }
+
+    // --------------------------------------------------------------- status
+
+    private void status(CommandSender sender) {
+        sender.sendMessage(plugin.messages().text("&bInvSYNC &7status"));
+        sender.sendMessage(plugin.messages().text("&7Server id: &f" + store.serverId()));
+        sender.sendMessage(plugin.messages().text("&7Owned sessions: &f" + sync.ownedPlayers().size()
+                + " &7of &f" + Bukkit.getOnlinePlayers().size() + " &7online"));
+        sender.sendMessage(plugin.messages().text("&7Logins in flight: &f" + sync.pendingLoginCount()));
+
+        int parked = localStore.pendingCount();
+        sender.sendMessage(plugin.messages().text(parked == 0
+                ? "&7Parked saves: &a0"
+                : "&7Parked saves: &c" + parked + " &7(database was unreachable)"));
+
+        plugin.getServer().getScheduler().runTaskAsynchronously(plugin, () -> {
+            try {
+                int players = store.countPlayers();
+                sender.sendMessage(plugin.messages().text("&7Database: &areachable&7, &f" + players + " &7player(s) stored"));
+            } catch (SQLException e) {
+                sender.sendMessage(plugin.messages().text("&7Database: &cunreachable &7(" + e.getMessage() + ")"));
+            }
+        });
+    }
+
+    // ----------------------------------------------------------------- save
+
+    private void save(CommandSender sender, String[] args) {
+        if (args.length < 2) {
+            sender.sendMessage(plugin.messages().text("&cUsage: /invsync save <player>"));
+            return;
+        }
+        Player target = Bukkit.getPlayerExact(args[1]);
+        if (target == null) {
+            plugin.messages().send(sender, "player-not-found");
+            return;
+        }
+        if (!sync.isSynchronised(target.getUniqueId())) {
+            sender.sendMessage(plugin.messages().text("&e" + target.getName() + " is not being synchronised."));
+            return;
+        }
+        sync.captureAndSave(target, false, "manual");
+        sender.sendMessage(plugin.messages().text("&aSaved &f" + target.getName() + "&a."));
+    }
+
+    // --------------------------------------------------------------- unlock
+
+    private void unlock(CommandSender sender, String[] args) {
+        if (args.length < 2) {
+            sender.sendMessage(plugin.messages().text("&cUsage: /invsync unlock <player>"));
+            return;
+        }
+        String name = args[1];
+        plugin.getServer().getScheduler().runTaskAsynchronously(plugin, () -> {
+            try {
+                UUID uuid = resolve(name);
+                if (uuid == null) {
+                    plugin.messages().send(sender, "player-not-found");
+                    return;
+                }
+                String holder = store.holderOf(uuid);
+                if (holder == null) {
+                    sender.sendMessage(plugin.messages().text("&e" + name + " is not claimed by any server."));
+                    return;
+                }
+                if (Bukkit.getPlayerExact(name) != null) {
+                    sender.sendMessage(plugin.messages().text(
+                            "&cRefusing: &f" + name + " &cis online here. Unlocking now would let a second "
+                                    + "server load their data while they are still playing."));
+                    return;
+                }
+                store.forceRelease(uuid);
+                sender.sendMessage(plugin.messages().text("&aReleased &f" + name + "&a, previously held by &f" + holder + "&a."));
+                plugin.getLogger().warning(sender.getName() + " force released the data of " + name
+                        + " (was held by " + holder + ")");
+            } catch (SQLException e) {
+                plugin.getLogger().log(Level.WARNING, "unlock failed", e);
+                sender.sendMessage(plugin.messages().text("&cDatabase error: " + e.getMessage()));
+            }
+        });
+    }
+
+    // ------------------------------------------------------------ snapshots
+
+    private void snapshots(CommandSender sender, String[] args) {
+        if (args.length < 2) {
+            sender.sendMessage(plugin.messages().text("&cUsage: /invsync snapshots <player>"));
+            return;
+        }
+        String name = args[1];
+        plugin.getServer().getScheduler().runTaskAsynchronously(plugin, () -> {
+            try {
+                UUID uuid = resolve(name);
+                if (uuid == null) {
+                    plugin.messages().send(sender, "player-not-found");
+                    return;
+                }
+                List<PlayerStore.SnapshotInfo> snapshots = store.listSnapshots(uuid);
+                if (snapshots.isEmpty()) {
+                    sender.sendMessage(plugin.messages().text("&eNo snapshots stored for &f" + name + "&e."));
+                    return;
+                }
+                sender.sendMessage(plugin.messages().text("&b" + snapshots.size() + " &7snapshot(s) for &f" + name));
+                for (PlayerStore.SnapshotInfo info : snapshots) {
+                    sender.sendMessage(plugin.messages().text("  &7#&f" + info.id()
+                            + " &8| &7" + TIME.format(Instant.ofEpochMilli(info.createdAt()))
+                            + " &8| &7" + info.reason()));
+                }
+                sender.sendMessage(plugin.messages().text("&7Restore with &f/invsync restore " + name + " <id>"));
+            } catch (SQLException e) {
+                sender.sendMessage(plugin.messages().text("&cDatabase error: " + e.getMessage()));
+            }
+        });
+    }
+
+    // -------------------------------------------------------------- restore
+
+    private void restore(CommandSender sender, String[] args) {
+        if (args.length < 3) {
+            sender.sendMessage(plugin.messages().text("&cUsage: /invsync restore <player> <id>"));
+            return;
+        }
+        Player target = Bukkit.getPlayerExact(args[1]);
+        if (target == null) {
+            sender.sendMessage(plugin.messages().text("&cThe player has to be online to receive a restore."));
+            return;
+        }
+        if (!sync.isSynchronised(target.getUniqueId())) {
+            sender.sendMessage(plugin.messages().text("&c" + target.getName() + " is not being synchronised right now."));
+            return;
+        }
+        long id;
+        try {
+            id = Long.parseLong(args[2]);
+        } catch (NumberFormatException e) {
+            sender.sendMessage(plugin.messages().text("&cThat is not a snapshot id."));
+            return;
+        }
+
+        UUID uuid = target.getUniqueId();
+        plugin.getServer().getScheduler().runTaskAsynchronously(plugin, () -> {
+            PlayerSnapshot snapshot;
+            try {
+                byte[] payload = store.snapshotPayload(uuid, id);
+                if (payload == null) {
+                    sender.sendMessage(plugin.messages().text("&cNo snapshot #" + id + " for that player."));
+                    return;
+                }
+                snapshot = Codec.decodeSnapshot(payload);
+                snapshot.decode();
+            } catch (SQLException e) {
+                sender.sendMessage(plugin.messages().text("&cDatabase error: " + e.getMessage()));
+                return;
+            } catch (CodecException e) {
+                sender.sendMessage(plugin.messages().text("&cThat snapshot cannot be read: " + e.getMessage()));
+                return;
+            }
+
+            plugin.getServer().getScheduler().runTask(plugin, () -> {
+                Player online = Bukkit.getPlayer(uuid);
+                if (online == null || !sync.isSynchronised(uuid)) {
+                    sender.sendMessage(plugin.messages().text("&cThe player left before the restore could be applied."));
+                    return;
+                }
+                try {
+                    snapshot.apply(online, plugin.settings());
+                    // Persist immediately, so the restore survives a crash.
+                    sync.captureAndSave(online, false, "restore");
+                    sender.sendMessage(plugin.messages().text("&aRestored snapshot &f#" + id
+                            + " &afor &f" + online.getName() + "&a."));
+                    plugin.getLogger().warning(sender.getName() + " restored snapshot #" + id
+                            + " for " + online.getName());
+                } catch (CodecException e) {
+                    sender.sendMessage(plugin.messages().text("&cRestore failed: " + e.getMessage()));
+                }
+            });
+        });
+    }
+
+    // ---------------------------------------------------------------- shared
+
+    /** Online players first, otherwise the name stored in the database. */
+    private UUID resolve(String name) throws SQLException {
+        Player online = Bukkit.getPlayerExact(name);
+        return online != null ? online.getUniqueId() : store.findUuid(name);
+    }
+
+    private void sendHelp(CommandSender sender) {
+        sender.sendMessage(plugin.messages().text("&bInvSYNC &7commands"));
+        sender.sendMessage(plugin.messages().text("  &f/invsync status &8- &7connection, ownership, parked saves"));
+        sender.sendMessage(plugin.messages().text("  &f/invsync save <player> &8- &7write their data now"));
+        sender.sendMessage(plugin.messages().text("  &f/invsync unlock <player> &8- &7release data stuck on a dead server"));
+        sender.sendMessage(plugin.messages().text("  &f/invsync snapshots <player> &8- &7list restorable copies"));
+        sender.sendMessage(plugin.messages().text("  &f/invsync restore <player> <id> &8- &7roll back to a copy"));
+        sender.sendMessage(plugin.messages().text("  &f/invsync reload &8- &7re-read config.yml"));
+    }
+
+    @Override
+    public List<String> onTabComplete(CommandSender sender, Command command, String alias, String[] args) {
+        if (args.length == 1) {
+            List<String> subs = new ArrayList<>();
+            for (String sub : SUBCOMMANDS) {
+                if (sender.hasPermission("invsync.admin." + sub) && sub.startsWith(args[0].toLowerCase(Locale.ROOT))) {
+                    subs.add(sub);
+                }
+            }
+            return subs;
+        }
+        if (args.length == 2 && !args[0].equalsIgnoreCase("status") && !args[0].equalsIgnoreCase("reload")) {
+            List<String> names = new ArrayList<>();
+            for (Player player : Bukkit.getOnlinePlayers()) {
+                if (player.getName().toLowerCase(Locale.ROOT).startsWith(args[1].toLowerCase(Locale.ROOT))) {
+                    names.add(player.getName());
+                }
+            }
+            return names;
+        }
+        return Collections.emptyList();
+    }
+}
