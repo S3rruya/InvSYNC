@@ -5,6 +5,7 @@ import de.empireblocks.invsync.config.Settings;
 import de.empireblocks.invsync.data.Codec;
 import de.empireblocks.invsync.data.CodecException;
 import de.empireblocks.invsync.data.PlayerSnapshot;
+import de.empireblocks.invsync.economy.EconomyService;
 import de.empireblocks.invsync.storage.LocalStore;
 import de.empireblocks.invsync.storage.PlayerStore;
 import org.bukkit.Sound;
@@ -55,15 +56,17 @@ public final class SyncService {
     private final InvSync plugin;
     private final PlayerStore store;
     private final LocalStore localStore;
+    private final EconomyService economy;
 
     private final Map<UUID, LoginOutcome> pendingLogins = new ConcurrentHashMap<>();
     private final Set<UUID> owned = ConcurrentHashMap.newKeySet();
     private final Set<UUID> unsynchronised = ConcurrentHashMap.newKeySet();
 
-    public SyncService(InvSync plugin, PlayerStore store, LocalStore localStore) {
+    public SyncService(InvSync plugin, PlayerStore store, LocalStore localStore, EconomyService economy) {
         this.plugin = plugin;
         this.store = store;
         this.localStore = localStore;
+        this.economy = economy;
     }
 
     private Settings settings() {
@@ -216,6 +219,7 @@ public final class SyncService {
         }
         try {
             snapshot.apply(player, settings());
+            economy.scheduleSettle(player, snapshot);
             if (settings().soundOnSync) {
                 player.playSound(player.getLocation(), Sound.ENTITY_EXPERIENCE_ORB_PICKUP, 0.6f, 1.6f);
             }
@@ -243,6 +247,7 @@ public final class SyncService {
         pendingLogins.remove(uuid);
 
         if (unsynchronised.remove(uuid)) {
+            economy.forget(uuid);
             releaseAsync(uuid);
             return;
         }
@@ -259,6 +264,7 @@ public final class SyncService {
         PlayerSnapshot snapshot;
         try {
             snapshot = PlayerSnapshot.capture(player, settings());
+            economy.decorate(snapshot, player);
         } catch (CodecException e) {
             // Holding ownership here would lock the player out of the network.
             plugin.getLogger().log(Level.SEVERE, "Could not read the inventory of " + name
@@ -321,6 +327,7 @@ public final class SyncService {
             }
             try {
                 PlayerSnapshot snapshot = PlayerSnapshot.capture(player, settings());
+                economy.decorate(snapshot, player);
                 writeNow(uuid, player.getName(), snapshot, true, "shutdown");
                 saved++;
             } catch (CodecException e) {

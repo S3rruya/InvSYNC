@@ -1,6 +1,7 @@
 package de.empireblocks.invsync.listener;
 
 import de.empireblocks.invsync.InvSync;
+import de.empireblocks.invsync.economy.EconomyService;
 import de.empireblocks.invsync.sync.SyncService;
 import org.bukkit.event.EventHandler;
 import org.bukkit.event.EventPriority;
@@ -17,10 +18,12 @@ public final class ConnectionListener implements Listener {
 
     private final InvSync plugin;
     private final SyncService sync;
+    private final EconomyService economy;
 
-    public ConnectionListener(InvSync plugin, SyncService sync) {
+    public ConnectionListener(InvSync plugin, SyncService sync, EconomyService economy) {
         this.plugin = plugin;
         this.sync = sync;
+        this.economy = economy;
     }
 
     @EventHandler(priority = EventPriority.HIGH)
@@ -48,6 +51,12 @@ public final class ConnectionListener implements Listener {
     @EventHandler(priority = EventPriority.HIGHEST)
     public void onJoin(PlayerJoinEvent event) {
         sync.handleJoin(event.getPlayer());
+    }
+
+    // Earliest, so the balance is read before the economy plugin unloads the account.
+    @EventHandler(priority = EventPriority.LOWEST)
+    public void onQuitEarly(PlayerQuitEvent event) {
+        economy.captureOnQuit(event.getPlayer());
     }
 
     @EventHandler(priority = EventPriority.MONITOR)

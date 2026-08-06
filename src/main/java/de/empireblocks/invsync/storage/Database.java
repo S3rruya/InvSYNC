@@ -26,7 +26,7 @@ public final class Database {
         config.setJdbcUrl(settings.jdbcUrl());
         config.setUsername(settings.dbUser);
         config.setPassword(settings.dbPassword);
-        config.setDriverClassName("de.empireblocks.invsync.libs.mysql.cj.jdbc.Driver");
+        config.setDriverClassName(resolveDriver());
         config.setMaximumPoolSize(settings.poolSize);
         config.setMinimumIdle(1);
         config.setConnectionTimeout(settings.connectionTimeoutMs);
@@ -34,6 +34,26 @@ public final class Database {
         config.setLeakDetectionThreshold(30_000L);
         config.setInitializationFailTimeout(-1); // fail on first use, not on enable
         this.source = new HikariDataSource(config);
+    }
+
+    /**
+     * The relocated name only exists in the shaded jar, the plain one only in an
+     * unshaded classpath such as the test run.
+     */
+    private static String resolveDriver() {
+        String[] candidates = {
+                "de.empireblocks.invsync.libs.mysql.cj.jdbc.Driver",
+                "com.mysql.cj.jdbc.Driver"
+        };
+        for (String candidate : candidates) {
+            try {
+                Class.forName(candidate);
+                return candidate;
+            } catch (ClassNotFoundException ignored) {
+                // try the next one
+            }
+        }
+        throw new IllegalStateException("No MySQL driver on the classpath");
     }
 
     public Connection connection() throws SQLException {
@@ -46,6 +66,10 @@ public final class Database {
 
     public String snapshotsTable() {
         return settings.tablePrefix + "snapshots";
+    }
+
+    public String economyLogTable() {
+        return settings.tablePrefix + "economy_log";
     }
 
     /** Verifies the connection and creates the tables. Throws if the database is unusable. */
@@ -76,6 +100,20 @@ public final class Database {
                       INDEX idx_uuid_created (uuid, created_at)
                     ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4
                     """.formatted(snapshotsTable()));
+
+            // Money bugs are only arguable with a paper trail.
+            statement.executeUpdate("""
+                    CREATE TABLE IF NOT EXISTS %s (
+                      id           BIGINT        NOT NULL AUTO_INCREMENT PRIMARY KEY,
+                      uuid         CHAR(36)      NOT NULL,
+                      server       VARCHAR(64)   NOT NULL,
+                      before_value DECIMAL(20,4) NULL,
+                      after_value  DECIMAL(20,4) NULL,
+                      note         VARCHAR(128)  NOT NULL,
+                      created_at   BIGINT        NOT NULL,
+                      INDEX idx_uuid_created (uuid, created_at)
+                    ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4
+                    """.formatted(economyLogTable()));
         }
     }
 

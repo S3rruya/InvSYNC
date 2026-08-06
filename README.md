@@ -101,12 +101,42 @@ mvn clean package
 Produces `target/InvSYNC-1.0-RELEASE.jar`. MySQL Connector and HikariCP are shaded
 and relocated, so the jar has no external dependencies.
 
+## Tests
+
+```
+mvn test
+```
+
+The ownership tests start a real MariaDB for the run, because the locking depends
+on MySQL behaviour that a compatibility layer does not reproduce: `INSERT IGNORE`,
+affected row counts and InnoDB row locking. That server binary is a 149 MB test
+artifact; `mvn package -DskipTests` avoids it entirely.
+
+What is covered:
+
+- 1000 races between 8 servers claiming the same player, exactly one winner each.
+- 500 consecutive server switches without losing or forking a revision.
+- Stale takeover, crash recovery scoping, refused writes after ownership moved,
+  snapshot pruning, maintenance skipping claimed rows.
+- 2000 randomised snapshot round trips, plus format 1 and format 2 payloads
+  decoding correctly under the current version.
+- Truncated, foreign and newer-format payloads raising an error rather than
+  producing plausible looking data.
+- 1000 randomised economy settle runs against a fake economy plugin that loads
+  late and overwrites, asserting no run ever reports success with a wrong balance.
+
+Not covered: anything that needs a running Paper server, which includes item
+serialisation itself and the real Vault path.
+
 ## Limits worth knowing
 
 - Ender chest size is assumed to be the vanilla 27 slots. Plugins that resize it
   are not accounted for.
-- Economy balances, homes and similar plugin data are not synchronised. InvSYNC
-  covers player state that Minecraft itself tracks. For money, point the economy
-  plugin at a shared database instead. See `docs/vault-economy-plan.md`.
+- Economy balances can be synchronised through Vault, but the feature is off by
+  default and needs a second switch to enable. A balance changed while the player
+  is offline is overwritten on their next login, and no design inside this plugin
+  can prevent that. Pointing the economy plugin at a shared database is the better
+  answer. See `docs/vault-economy-plan.md`.
+- Homes, claims and other plugin data are not synchronised.
 - Folia is not supported. Scheduling is confined to a few call sites, so adding
   it later is not a rewrite.

@@ -150,6 +150,50 @@ maintenance:
   inactive-days: 60
 
 # ---------------------------------------------------------
+#  Economy (Vault)
+#
+#  READ THIS BEFORE ENABLING.
+#
+#  Money is not player state that Minecraft owns. It lives
+#  inside the economy plugin, and InvSYNC can only copy it
+#  in and out. That has one consequence that cannot be
+#  designed away:
+#
+#    A balance change made while the player is OFFLINE
+#    (/pay to an offline player, a shop payout, an admin
+#    running eco give) is written by the economy plugin
+#    alone. InvSYNC does not see it, and overwrites it on
+#    that player's next login.
+#
+#  The clean solution is to point the economy plugin itself
+#  at a shared database. Then balances are global and this
+#  section stays off. See docs/vault-economy-plan.md.
+#
+#  If you enable this anyway, both switches are required.
+# ---------------------------------------------------------
+economy:
+  enabled: false
+  i-understand-offline-changes-are-lost: false
+
+  # Economy plugins load accounts asynchronously. The balance
+  # is written, read back, and rewritten until it sticks or
+  # this budget runs out.
+  settle-timeout-ms: 5000
+  settle-interval-ticks: 10
+
+  # What to do when the balance could not be applied in time:
+  #   keep-local - leave the economy plugin's value, log it
+  #   kick       - remove the player
+  on-settle-failure: keep-local
+
+  # Writes every applied change to <prefix>economy_log.
+  # Leave this on. Money bugs are unarguable without it.
+  audit-log: true
+
+  # Vault is double based, so exact comparison would loop.
+  tolerance: "0.0001"
+
+# ---------------------------------------------------------
 #  Misc
 # ---------------------------------------------------------
 misc:
@@ -167,6 +211,7 @@ messages:
   sync-complete: "&aYour data has been synchronised."
   load-error: "&cYour data could not be loaded. Your local inventory was kept and nothing was saved."
   kick-database: "&cThe player database is unreachable.\n&7Please try again in a moment."
+  kick-economy: "&cYour balance could not be restored.\n&7Please contact the staff team."
   kick-locked: "&eYour data is still being saved by another server.\n&7Please reconnect in a few seconds."
   kick-load-error: "&cYour data could not be loaded safely.\n&7Nothing was lost. Please contact the staff team."
   kick-newer-data: "&cYour data was saved by a newer Minecraft version.\n&7Please contact the staff team."

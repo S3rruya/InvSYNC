@@ -35,8 +35,11 @@ public final class Codec {
 
     private static final int ITEMS_FORMAT = 1;
     private static final int POTIONS_FORMAT = 1;
-    /** 2 added the status block (absorption, exhaustion, air, fire, fall distance). */
-    private static final int SNAPSHOT_FORMAT = 2;
+    /**
+     * 2 added the status block (absorption, exhaustion, air, fire, fall distance).
+     * 3 added the balance block.
+     */
+    private static final int SNAPSHOT_FORMAT = 3;
 
     private Codec() {
     }
@@ -203,6 +206,11 @@ public final class Codec {
                 out.writeInt(snapshot.fireTicks);
                 out.writeFloat(snapshot.fallDistance);
             }
+            out.writeBoolean(snapshot.hasBalance);
+            if (snapshot.hasBalance) {
+                out.writeUTF(snapshot.balance.toPlainString());
+                out.writeUTF(snapshot.balanceCurrency == null ? "" : snapshot.balanceCurrency);
+            }
         } catch (IOException e) {
             throw new CodecException("Could not encode snapshot", e);
         }
@@ -246,6 +254,16 @@ public final class Codec {
                 snapshot.remainingAir = in.readInt();
                 snapshot.fireTicks = in.readInt();
                 snapshot.fallDistance = in.readFloat();
+            }
+            if (format >= 3 && in.readBoolean()) {
+                try {
+                    snapshot.balance = new java.math.BigDecimal(in.readUTF());
+                } catch (NumberFormatException e) {
+                    throw new CodecException("Stored balance is not a number", e);
+                }
+                snapshot.hasBalance = true;
+                String currency = in.readUTF();
+                snapshot.balanceCurrency = currency.isEmpty() ? null : currency;
             }
             return snapshot;
         } catch (CodecException e) {

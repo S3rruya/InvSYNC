@@ -1,6 +1,8 @@
 # Planning: economy synchronisation over Vault
 
-Status: plan only, nothing implemented.
+Status: implemented as described, behind `economy.enabled` plus an explicit
+acknowledgement switch. Both default to off. Option A below is still the better
+answer whenever it is available.
 
 ## The problem in one paragraph
 
@@ -114,17 +116,17 @@ InvSYNC combined. Not recommended.
 
 **Schema**
 
-Two new columns on the players table, plus an audit table:
+Built differently from the first sketch: the balance rides inside the snapshot
+payload (format 3) rather than in its own column. It therefore shares the
+revision and the ownership lock with the inventory, and cannot drift out of sync
+with it. A `hasBalance` flag keeps "not tracked" and "zero" distinguishable,
+exactly like the inventory sections.
 
-    balance          DECIMAL(20,4) NULL   -- NULL means "not tracked"
-    balance_currency VARCHAR(32)   NULL
+The audit table is separate and is not optional:
 
     invsync_economy_log (
-      id, uuid, server, before_value, after_value, source, created_at
+      id, uuid, server, before_value, after_value, note, created_at
     )
-
-`NULL` and `0` must stay distinguishable, exactly like the inventory sections. The
-audit table is not optional: money bugs are unarguable only with a paper trail.
 
 **Flow**
 
@@ -148,16 +150,29 @@ Risk is higher than anything currently in the plugin. Inventory bugs are visible
 immediately and recoverable from snapshots. Money bugs are quiet, compound over
 time, and get noticed weeks later.
 
-## Test plan
+## Test status
 
-1. Normal server switch, balance carries over.
-2. Switch while the economy plugin is still loading on the target server.
-3. `/pay` to a player who is offline, then that player joins. Expected: the payment
-   is lost. Confirm it is logged, and that the log makes it obvious what happened.
-4. Leaving server killed with `kill -9` mid-handover.
-5. Database unreachable at join with economy enabled.
-6. Two currencies configured, if VaultUnlocked is targeted.
-7. A thousand simulated login cycles, checking that the balance does not drift.
+Automated, in `BalanceSettlerTest`:
+
+- A balance written before the account has loaded is corrected afterwards.
+- 1000 randomised load delays, with the fake economy plugin overwriting our write
+  on its own late load. Every round ends either settled with a verified correct
+  balance, or in an explicit give up. Never in a wrong balance reported as success.
+- An already matching balance fires no transaction, so logins do not spam
+  transaction loggers.
+- Rounding differences below the tolerance count as equal, so the loop terminates.
+- An account that never loads gives up and writes nothing.
+- No stored balance means the economy is not touched at all.
+
+Still open, needs a real server:
+
+1. Normal server switch with a real economy plugin.
+2. `/pay` to an offline player, then that player joins. Expected: the payment is
+   lost. Confirm the audit log makes it obvious what happened.
+3. Leaving server killed with `kill -9` mid-handover.
+4. Database unreachable at join with economy enabled.
+5. Behaviour with a transaction logging plugin installed, to see how loud the
+   withdraw/deposit pair is in practice.
 
 ## Recommendation
 

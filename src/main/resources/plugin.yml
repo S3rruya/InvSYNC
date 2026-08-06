@@ -5,6 +5,7 @@ api-version: "1.21"
 author: LucasTHCR
 website: https://dc.gg/paperstream
 description: "Cross-server player data synchronisation over MySQL"
+softdepend: [Vault]
 
 commands:
   invsync:

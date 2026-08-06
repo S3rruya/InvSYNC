@@ -54,6 +54,11 @@ public final class PlayerSnapshot {
     public int fireTicks;
     public float fallDistance;
 
+    /** False when economy sync is off, so a balance is never written as zero. */
+    public boolean hasBalance;
+    public java.math.BigDecimal balance;
+    public String balanceCurrency;
+
     private ItemStack[] decodedInventory;
     private ItemStack[] decodedArmor;
     private ItemStack[] decodedOffhand;

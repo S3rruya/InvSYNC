@@ -298,6 +298,22 @@ public final class PlayerStore {
         }
     }
 
+    public void logEconomy(UUID uuid, java.math.BigDecimal before, java.math.BigDecimal after, String note)
+            throws SQLException {
+        try (Connection connection = database.connection();
+             PreparedStatement statement = connection.prepareStatement(
+                     "INSERT INTO " + database.economyLogTable()
+                             + " (uuid, server, before_value, after_value, note, created_at) VALUES (?, ?, ?, ?, ?, ?)")) {
+            statement.setString(1, uuid.toString());
+            statement.setString(2, serverId);
+            statement.setBigDecimal(3, before);
+            statement.setBigDecimal(4, after);
+            statement.setString(5, note.length() > 128 ? note.substring(0, 128) : note);
+            statement.setLong(6, System.currentTimeMillis());
+            statement.executeUpdate();
+        }
+    }
+
     public int countPlayers() throws SQLException {
         try (Connection connection = database.connection();
              PreparedStatement statement = connection.prepareStatement(

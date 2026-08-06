@@ -1,7 +1,7 @@
 package de.empireblocks.invsync.config;
 
 import org.bukkit.Bukkit;
-import org.bukkit.configuration.file.FileConfiguration;
+import org.bukkit.configuration.ConfigurationSection;
 
 import java.net.InetAddress;
 import java.net.UnknownHostException;
@@ -61,7 +61,16 @@ public final class Settings {
     public final boolean soundOnSync;
     public final boolean debug;
 
-    public Settings(FileConfiguration c) {
+    /** True when the switch is on but the acknowledgement is missing, so it can be reported. */
+    public final boolean economyRequested;
+    public final boolean economyEnabled;
+    public final long economySettleTimeoutMs;
+    public final int economySettleIntervalTicks;
+    public final boolean economyKickOnFailure;
+    public final boolean economyAudit;
+    public final java.math.BigDecimal economyTolerance;
+
+    public Settings(ConfigurationSection c) {
         this.serverId = resolveServerId(c.getString("server-id", ""));
 
         this.dbHost = c.getString("database.host", "127.0.0.1");
@@ -108,6 +117,15 @@ public final class Settings {
 
         this.soundOnSync = c.getBoolean("misc.sound-on-sync", true);
         this.debug = c.getBoolean("misc.debug", false);
+
+        this.economyRequested = c.getBoolean("economy.enabled", false);
+        boolean acknowledged = c.getBoolean("economy.i-understand-offline-changes-are-lost", false);
+        this.economyEnabled = economyRequested && acknowledged;
+        this.economySettleTimeoutMs = Math.max(1000L, c.getLong("economy.settle-timeout-ms", 5000L));
+        this.economySettleIntervalTicks = Math.max(1, c.getInt("economy.settle-interval-ticks", 10));
+        this.economyKickOnFailure = "kick".equalsIgnoreCase(c.getString("economy.on-settle-failure", "keep-local"));
+        this.economyAudit = c.getBoolean("economy.audit-log", true);
+        this.economyTolerance = new java.math.BigDecimal(c.getString("economy.tolerance", "0.0001"));
     }
 
     public boolean snapshotsActive() {

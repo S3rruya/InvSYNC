@@ -2,6 +2,7 @@ package de.empireblocks.invsync;
 
 import de.empireblocks.invsync.command.InvSyncCommand;
 import de.empireblocks.invsync.config.Settings;
+import de.empireblocks.invsync.economy.EconomyService;
 import de.empireblocks.invsync.listener.ConnectionListener;
 import de.empireblocks.invsync.storage.Database;
 import de.empireblocks.invsync.storage.LocalStore;
@@ -26,6 +27,7 @@ public final class InvSync extends JavaPlugin {
     private LocalStore localStore;
     private Database database;
     private PlayerStore store;
+    private EconomyService economy;
     private SyncService sync;
 
     @Override
@@ -54,11 +56,12 @@ public final class InvSync extends JavaPlugin {
         }
 
         this.store = new PlayerStore(database, settings);
-        this.sync = new SyncService(this, store, localStore);
+        this.economy = EconomyService.create(this, store);
+        this.sync = new SyncService(this, store, localStore, economy);
 
         recoverFromCrash();
 
-        getServer().getPluginManager().registerEvents(new ConnectionListener(this, sync), this);
+        getServer().getPluginManager().registerEvents(new ConnectionListener(this, sync, economy), this);
         PluginCommand command = getCommand("invsync");
         if (command != null) {
             InvSyncCommand executor = new InvSyncCommand(this, sync, store, localStore);
