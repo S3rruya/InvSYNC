@@ -48,8 +48,7 @@ public final class InvSync extends JavaPlugin {
         try {
             database.initialise();
         } catch (SQLException e) {
-            getLogger().log(Level.SEVERE, "Could not reach the database. InvSYNC will not start, because "
-                    + "running without it would let players log in without their data.", e);
+            reportDatabaseFailure(e);
             database.close();
             getServer().getPluginManager().disablePlugin(this);
             return;
@@ -83,6 +82,44 @@ public final class InvSync extends JavaPlugin {
         getServer().getScheduler().cancelTasks(this);
         if (database != null) {
             database.close();
+        }
+    }
+
+    /**
+     * Names the actual cause instead of printing a stack trace nobody reads.
+     * The full trace is available with misc.debug.
+     */
+    private void reportDatabaseFailure(SQLException e) {
+        Throwable root = e;
+        while (root.getCause() != null) {
+            root = root.getCause();
+        }
+        String reason = root.getMessage() == null ? "" : root.getMessage();
+
+        getLogger().severe("Could not reach the database at "
+                + settings.dbHost + ":" + settings.dbPort + "/" + settings.dbName);
+        getLogger().severe("Reason: " + root.getClass().getSimpleName() + ": " + reason);
+
+        if (root instanceof java.net.ConnectException) {
+            getLogger().severe("Nothing is listening on that address. Check that the MySQL server runs, "
+                    + "and that database.host and database.port in config.yml point at it.");
+        } else if (reason.contains("Access denied")) {
+            getLogger().severe("The database answered but rejected the login. "
+                    + "Check database.user and database.password, and that the user may connect from this host.");
+        } else if (reason.contains("Unknown database")) {
+            getLogger().severe("The database server is running but has no database called '" + settings.dbName
+                    + "'. Create it first: CREATE DATABASE " + settings.dbName + ";");
+        } else if (root instanceof java.net.UnknownHostException) {
+            getLogger().severe("The host name could not be resolved. Check database.host in config.yml.");
+        }
+
+        getLogger().severe("InvSYNC will not start. Running without the database would let players "
+                + "log in without their data, and that empty state would later be saved over the real one.");
+
+        if (settings.debug) {
+            getLogger().log(Level.SEVERE, "Full trace (misc.debug is on)", e);
+        } else {
+            getLogger().severe("Set misc.debug to true in config.yml for the full stack trace.");
         }
     }
 

@@ -65,11 +65,16 @@
             <version>5.1.0</version>
             <scope>compile</scope>
         </dependency>
+        <!--
+            Provided, not shaded. The server ships slf4j with a working binding
+            (Plugin#getSLF4JLogger). Bundling a relocated copy leaves HikariCP
+            without a provider, and it then writes its complaint to System.err.
+        -->
         <dependency>
             <groupId>org.slf4j</groupId>
             <artifactId>slf4j-api</artifactId>
-            <version>2.0.13</version>
-            <scope>compile</scope>
+            <version>2.0.16</version>
+            <scope>provided</scope>
         </dependency>
 
         <dependency>
@@ -158,10 +163,6 @@
                                 <relocation>
                                     <pattern>com.zaxxer.hikari</pattern>
                                     <shadedPattern>de.empireblocks.invsync.libs.hikari</shadedPattern>
-                                </relocation>
-                                <relocation>
-                                    <pattern>org.slf4j</pattern>
-                                    <shadedPattern>de.empireblocks.invsync.libs.slf4j</shadedPattern>
                                 </relocation>
                             </relocations>
                             <filters>
