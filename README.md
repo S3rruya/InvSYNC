@@ -1,3 +1,22 @@
+<div align="center">
+  <img src="assets/logo.png" alt="InvSYNC" width="128" height="128">
+
+  <p>
+    <a href="https://dc.gg/paperstream"><img alt="Discord" src="https://img.shields.io/badge/Discord-dc.gg%2Fpaperstream-5865F2?style=flat-square&logo=discord&logoColor=white"></a>
+    <a href="https://modrinth.com/plugin/inv-sync/versions"><img alt="Release" src="https://img.shields.io/modrinth/v/inv-sync?style=flat-square&label=release&color=00AF5C"></a>
+    <a href="https://modrinth.com/plugin/inv-sync"><img alt="Downloads" src="https://img.shields.io/modrinth/dt/inv-sync?style=flat-square&label=downloads&color=00AF5C"></a>
+    <a href="https://bstats.org/plugin/bukkit/InvSYNC/33584"><img alt="Servers" src="https://img.shields.io/bstats/servers/33584?style=flat-square&label=servers&color=1E90FF"></a>
+    <a href="https://www.gnu.org/licenses/gpl-3.0.txt"><img alt="License" src="https://img.shields.io/badge/license-GPL--3.0-blue?style=flat-square"></a>
+  </p>
+
+  <p>
+    <img alt="Built with Java 21" height="56" src="https://raw.githubusercontent.com/intergrav/devins-badges/v3/assets/cozy/built-with/java21_vector.svg">
+    <img alt="Available for Paper" height="56" src="https://raw.githubusercontent.com/intergrav/devins-badges/v3/assets/cozy/supported/paper_vector.svg">
+    <img alt="Available for Spigot" height="56" src="https://raw.githubusercontent.com/intergrav/devins-badges/v3/assets/cozy/supported/spigot_vector.svg">
+    <img alt="Available for Bukkit" height="56" src="https://raw.githubusercontent.com/intergrav/devins-badges/v3/assets/cozy/supported/bukkit_vector.svg">
+  </p>
+</div>
+
 # InvSYNC
 
 Cross-server player data synchronisation over MySQL, for Paper 1.21+.
@@ -140,6 +159,16 @@ serialisation itself and the real Vault path.
 - Homes, claims and other plugin data are not synchronised.
 - Folia is not supported. Scheduling is confined to a few call sites, so adding
   it later is not a rewrite.
+
+## Metrics
+
+InvSYNC reports anonymous usage data to [bStats](https://bstats.org/plugin/bukkit/InvSYNC/33584):
+server software and version, Java version, player count, and a handful of InvSYNC settings
+(timeout behaviour, which sections are synchronised, snapshot count, whether economy sync is
+on, and how many saves are currently parked on disk). No player names, no UUIDs, no inventory
+data, no database credentials.
+
+Opt out for every plugin at once in `plugins/bStats/config.yml`.
 
 ## License
 

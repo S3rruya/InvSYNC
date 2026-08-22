@@ -4,6 +4,7 @@ import de.empireblocks.invsync.command.InvSyncCommand;
 import de.empireblocks.invsync.config.Settings;
 import de.empireblocks.invsync.economy.EconomyService;
 import de.empireblocks.invsync.listener.ConnectionListener;
+import de.empireblocks.invsync.metrics.BStatsSetup;
 import de.empireblocks.invsync.storage.Database;
 import de.empireblocks.invsync.storage.LocalStore;
 import de.empireblocks.invsync.storage.PlayerStore;
@@ -20,6 +21,9 @@ import java.sql.SQLException;
 import java.util.logging.Level;
 
 public final class InvSync extends JavaPlugin {
+
+    // https://bstats.org/plugin/bukkit/InvSYNC/33584
+    private static final int BSTATS_ID = 33584;
 
     private volatile Settings settings;
     private volatile Messages messages;
@@ -69,6 +73,8 @@ public final class InvSync extends JavaPlugin {
         }
 
         scheduleTasks();
+
+        BStatsSetup.setup(this, BSTATS_ID, settings, localStore, economy);
 
         getLogger().info("InvSYNC ready. Server id: " + store.serverId());
     }
