@@ -140,3 +140,7 @@ serialisation itself and the real Vault path.
 - Homes, claims and other plugin data are not synchronised.
 - Folia is not supported. Scheduling is confined to a few call sites, so adding
   it later is not a rewrite.
+
+## License
+
+GNU General Public License v3.0. See [LICENSE](LICENSE).
