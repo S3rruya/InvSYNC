@@ -22,7 +22,7 @@ import java.util.logging.Level;
 
 public final class InvSync extends JavaPlugin {
 
-    // https://bstats.org/plugin/bukkit/InvSYNC/33584
+    // https://bstats.org/plugin/bukkit/Inv-Sync/33584
     private static final int BSTATS_ID = 33584;
 
     private volatile Settings settings;

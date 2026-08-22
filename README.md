@@ -5,7 +5,7 @@
     <a href="https://dc.gg/paperstream"><img alt="Discord" src="https://img.shields.io/badge/Discord-dc.gg%2Fpaperstream-5865F2?style=flat-square&logo=discord&logoColor=white"></a>
     <a href="https://modrinth.com/plugin/inv-sync/versions"><img alt="Release" src="https://img.shields.io/modrinth/v/inv-sync?style=flat-square&label=release&color=00AF5C"></a>
     <a href="https://modrinth.com/plugin/inv-sync"><img alt="Downloads" src="https://img.shields.io/modrinth/dt/inv-sync?style=flat-square&label=downloads&color=00AF5C"></a>
-    <a href="https://bstats.org/plugin/bukkit/InvSYNC/33584"><img alt="Servers" src="https://img.shields.io/bstats/servers/33584?style=flat-square&label=servers&color=1E90FF"></a>
+    <a href="https://bstats.org/plugin/bukkit/Inv-Sync/33584"><img alt="Servers" src="https://img.shields.io/bstats/servers/33584?style=flat-square&label=servers&color=1E90FF"></a>
     <a href="https://www.gnu.org/licenses/gpl-3.0.txt"><img alt="License" src="https://img.shields.io/badge/license-GPL--3.0-blue?style=flat-square"></a>
   </p>
 
@@ -166,7 +166,7 @@ serialisation itself and the real Vault path.
 
 ## Metrics
 
-InvSYNC reports anonymous usage data to [bStats](https://bstats.org/plugin/bukkit/InvSYNC/33584):
+InvSYNC reports anonymous usage data to [bStats](https://bstats.org/plugin/bukkit/Inv-Sync/33584):
 server software and version, Java version, player count, and a handful of InvSYNC settings
 (timeout behaviour, which sections are synchronised, snapshot count, whether economy sync is
 on, and how many saves are currently parked on disk). No player names, no UUIDs, no inventory
@@ -174,7 +174,7 @@ data, no database credentials.
 
 Opt out for every plugin at once in `plugins/bStats/config.yml`.
 
-[![bStats](https://bstats.org/signatures/bukkit/InvSYNC.svg)](https://bstats.org/plugin/bukkit/InvSYNC/33584)
+[![bStats](https://bstats.org/signatures/bukkit/Inv-Sync.svg)](https://bstats.org/plugin/bukkit/Inv-Sync/33584)
 
 ## License
 
