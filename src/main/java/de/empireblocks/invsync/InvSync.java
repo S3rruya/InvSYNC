@@ -109,6 +109,9 @@ public final class InvSync extends JavaPlugin {
         } else if (reason.contains("Unknown database")) {
             getLogger().severe("The database server is running but has no database called '" + settings.dbName
                     + "'. Create it first: CREATE DATABASE " + settings.dbName + ";");
+        } else if (reason.contains("Public Key Retrieval")) {
+            getLogger().severe("The database uses caching_sha2_password over an unencrypted connection. "
+                    + "Set database.ssl to true, or grant the user mysql_native_password.");
         } else if (root instanceof java.net.UnknownHostException) {
             getLogger().severe("The host name could not be resolved. Check database.host in config.yml.");
         }

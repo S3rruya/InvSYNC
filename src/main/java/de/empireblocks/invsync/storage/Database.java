@@ -31,6 +31,8 @@ public final class Database {
         config.setMinimumIdle(1);
         config.setConnectionTimeout(settings.connectionTimeoutMs);
         config.setMaxLifetime(600_000L);
+        // Must stay clearly below maxLifetime, or Hikari disables idle reaping and says so on every start.
+        config.setIdleTimeout(180_000L);
         config.setLeakDetectionThreshold(30_000L);
         config.setInitializationFailTimeout(-1); // fail on first use, not on enable
         this.source = new HikariDataSource(config);

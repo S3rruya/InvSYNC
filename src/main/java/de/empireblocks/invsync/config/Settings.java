@@ -135,6 +135,11 @@ public final class Settings {
     public String jdbcUrl() {
         return "jdbc:mysql://" + dbHost + ":" + dbPort + "/" + dbName
                 + "?useSSL=" + dbSsl
+                // MySQL 8 authenticates with caching_sha2_password. On an unencrypted
+                // connection the driver has to fetch the server's public key first, and
+                // it refuses to do that unless allowed. Only relevant without SSL, where
+                // there is no certificate to take the key from.
+                + (dbSsl ? "" : "&allowPublicKeyRetrieval=true")
                 + "&characterEncoding=utf8"
                 + "&useUnicode=true"
                 + "&rewriteBatchedStatements=true";
