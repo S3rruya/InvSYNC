@@ -56,6 +56,21 @@ public final class AutoSaveTask implements Runnable {
             return;
         }
 
+        // Folia has no main thread to spread over ticks: every player is saved on their own region.
+        if (plugin.scheduler().isFolia()) {
+            for (Player player : targets) {
+                plugin.scheduler().runAtEntity(player, () -> {
+                    if (player.isOnline() && sync.isSynchronised(player.getUniqueId())) {
+                        sync.captureAndSave(player, false, "auto-save");
+                    }
+                });
+            }
+            if (plugin.settings().autoSaveLog) {
+                plugin.getLogger().info("Auto-saving " + targets.size() + " player(s).");
+            }
+            return;
+        }
+
         new BukkitRunnable() {
             private int index;
 

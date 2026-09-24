@@ -18,6 +18,7 @@
 
 package de.empireblocks.invsync;
 
+import de.empireblocks.invsync.util.SchedulerAdapter;
 import de.empireblocks.invsync.command.InvSyncCommand;
 import de.empireblocks.invsync.config.Settings;
 import de.empireblocks.invsync.economy.EconomyService;
@@ -51,9 +52,11 @@ public final class InvSync extends JavaPlugin {
     private PlayerStore store;
     private EconomyService economy;
     private SyncService sync;
+    private SchedulerAdapter scheduler;
 
     @Override
     public void onEnable() {
+        this.scheduler = new SchedulerAdapter(this);
         saveDefaultConfig();
         this.settings = new Settings(getConfig());
         this.messages = new Messages(getConfig().getConfigurationSection("messages"));
@@ -92,7 +95,10 @@ public final class InvSync extends JavaPlugin {
 
         scheduleTasks();
 
-        BStatsSetup.setup(this, BSTATS_ID, settings, localStore, economy);
+        // bStats submits through the Bukkit scheduler, which Folia does not have.
+        if (!scheduler.isFolia()) {
+            BStatsSetup.setup(this, BSTATS_ID, settings, localStore, economy);
+        }
 
         getLogger().info("InvSYNC ready. Server id: " + store.serverId());
     }
@@ -103,7 +109,9 @@ public final class InvSync extends JavaPlugin {
             // Blocking: an async write would be cut off before it reaches the database.
             sync.saveAllOnShutdown();
         }
-        getServer().getScheduler().cancelTasks(this);
+        if (scheduler != null) {
+            scheduler.cancelAll();
+        }
         if (database != null) {
             database.close();
         }
@@ -169,19 +177,17 @@ public final class InvSync extends JavaPlugin {
     private void scheduleTasks() {
         if (settings.autoSaveEnabled) {
             long ticks = settings.autoSaveMinutes * 60L * 20L;
-            getServer().getScheduler().runTaskTimer(this, new AutoSaveTask(this, sync), ticks, ticks);
+            scheduler.globalTimer(new AutoSaveTask(this, sync), ticks, ticks);
         }
 
         long retryTicks = settings.pendingRetrySeconds * 20L;
-        getServer().getScheduler().runTaskTimerAsynchronously(this,
-                new PendingRetryTask(this, store, localStore), 20L * 20L, retryTicks);
+        scheduler.asyncTimer(new PendingRetryTask(this, store, localStore), 20L * 20L, retryTicks);
 
         // Logins that never turned into a join keep their data claimed.
-        getServer().getScheduler().runTaskTimer(this, sync::expireStaleLogins, 20L * 15L, 20L * 15L);
+        scheduler.globalTimer(sync::expireStaleLogins, 20L * 15L, 20L * 15L);
 
         if (settings.maintenanceEnabled) {
-            getServer().getScheduler().runTaskTimerAsynchronously(this,
-                    new MaintenanceTask(this, store), 20L * 120L, 20L * 60L * 60L * 24L);
+            scheduler.asyncTimer(new MaintenanceTask(this, store), 20L * 120L, 20L * 60L * 60L * 24L);
         }
     }
 
@@ -201,5 +207,9 @@ public final class InvSync extends JavaPlugin {
 
     public Messages messages() {
         return messages;
+    }
+
+    public SchedulerAdapter scheduler() {
+        return scheduler;
     }
 }

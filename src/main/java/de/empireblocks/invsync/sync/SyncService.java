@@ -250,7 +250,7 @@ public final class SyncService {
             markUnsynchronised(uuid);
             releaseAsync(uuid);
             // Kicking from inside the join event is not reliable.
-            plugin.getServer().getScheduler().runTask(plugin, () -> {
+            plugin.scheduler().runAtEntity(player, () -> {
                 if (player.isOnline()) {
                     player.kick(plugin.messages().plain("kick-load-error"));
                 }
@@ -300,8 +300,7 @@ public final class SyncService {
     }
 
     private void writeAsync(UUID uuid, String name, PlayerSnapshot snapshot, boolean release, String reason) {
-        plugin.getServer().getScheduler().runTaskAsynchronously(plugin,
-                () -> writeNow(uuid, name, snapshot, release, reason));
+        plugin.scheduler().runAsync(() -> writeNow(uuid, name, snapshot, release, reason));
     }
 
     /** Blocking write. Used by the async path and by the shutdown path. */
@@ -394,7 +393,7 @@ public final class SyncService {
     }
 
     public void releaseAsync(UUID uuid) {
-        plugin.getServer().getScheduler().runTaskAsynchronously(plugin, () -> releaseQuietly(uuid));
+        plugin.scheduler().runAsync(() -> releaseQuietly(uuid));
     }
 
     public void releaseQuietly(UUID uuid) {
@@ -409,7 +408,7 @@ public final class SyncService {
         try {
             byte[] payload = Codec.encodeSnapshot(PlayerSnapshot.capture(player, settings()));
             UUID uuid = player.getUniqueId();
-            plugin.getServer().getScheduler().runTaskAsynchronously(plugin, () -> {
+            plugin.scheduler().runAsync(() -> {
                 try {
                     localStore.writeBackup(uuid, payload, reason);
                 } catch (IOException e) {

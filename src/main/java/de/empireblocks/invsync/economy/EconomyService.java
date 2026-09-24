@@ -21,9 +21,9 @@ package de.empireblocks.invsync.economy;
 import de.empireblocks.invsync.InvSync;
 import de.empireblocks.invsync.data.PlayerSnapshot;
 import de.empireblocks.invsync.storage.PlayerStore;
+import de.empireblocks.invsync.util.SchedulerAdapter;
 import org.bukkit.Bukkit;
 import org.bukkit.entity.Player;
-import org.bukkit.scheduler.BukkitRunnable;
 
 import java.math.BigDecimal;
 import java.sql.SQLException;
@@ -127,18 +127,32 @@ public final class EconomyService {
         int maxAttempts = (int) Math.max(1, plugin.settings().economySettleTimeoutMs / (intervalTicks * 50L));
         BalanceSettler settler = new BalanceSettler(economy, plugin.settings().economyTolerance, maxAttempts);
 
-        new BukkitRunnable() {
+        // The settler touches the player, so on Folia it runs on the player's own thread.
+        SchedulerAdapter.Task[] handle = new SchedulerAdapter.Task[1];
+        Runnable cancel = () -> {
+            if (handle[0] != null) {
+                handle[0].cancel();
+            }
+        };
+        handle[0] = plugin.scheduler().entityTimer(player, new Runnable() {
+            private boolean done;
+
             @Override
             public void run() {
+                if (done) {
+                    return;
+                }
                 if (!player.isOnline()) {
-                    cancel();
+                    done = true;
+                    cancel.run();
                     return;
                 }
                 BalanceSettler.Outcome outcome = settler.attempt(uuid, name, target);
                 if (outcome == BalanceSettler.Outcome.RETRY) {
                     return;
                 }
-                cancel();
+                done = true;
+                cancel.run();
                 if (outcome == BalanceSettler.Outcome.SETTLED) {
                     audit(uuid, settler.balanceBefore(), target, "settled after " + settler.attempts() + " attempt(s)");
                     return;
@@ -150,14 +164,14 @@ public final class EconomyService {
                     player.kick(plugin.messages().plain("kick-economy"));
                 }
             }
-        }.runTaskTimer(plugin, intervalTicks, intervalTicks);
+        }, intervalTicks, intervalTicks);
     }
 
     private void audit(UUID uuid, BigDecimal before, BigDecimal after, String note) {
         if (!plugin.settings().economyAudit) {
             return;
         }
-        plugin.getServer().getScheduler().runTaskAsynchronously(plugin, () -> {
+        plugin.scheduler().runAsync(() -> {
             try {
                 store.logEconomy(uuid, before, after, note);
             } catch (SQLException e) {

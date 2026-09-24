@@ -108,7 +108,7 @@ public final class InvSyncCommand implements CommandExecutor, TabCompleter {
                 ? "&7Parked saves: &a0"
                 : "&7Parked saves: &c" + parked + " &7(database was unreachable)"));
 
-        plugin.getServer().getScheduler().runTaskAsynchronously(plugin, () -> {
+        plugin.scheduler().runAsync(() -> {
             try {
                 int players = store.countPlayers();
                 sender.sendMessage(plugin.messages().text("&7Database: &areachable&7, &f" + players + " &7player(s) stored"));
@@ -146,7 +146,7 @@ public final class InvSyncCommand implements CommandExecutor, TabCompleter {
             return;
         }
         String name = args[1];
-        plugin.getServer().getScheduler().runTaskAsynchronously(plugin, () -> {
+        plugin.scheduler().runAsync(() -> {
             try {
                 UUID uuid = resolve(name);
                 if (uuid == null) {
@@ -183,7 +183,7 @@ public final class InvSyncCommand implements CommandExecutor, TabCompleter {
             return;
         }
         String name = args[1];
-        plugin.getServer().getScheduler().runTaskAsynchronously(plugin, () -> {
+        plugin.scheduler().runAsync(() -> {
             try {
                 UUID uuid = resolve(name);
                 if (uuid == null) {
@@ -233,7 +233,7 @@ public final class InvSyncCommand implements CommandExecutor, TabCompleter {
         }
 
         UUID uuid = target.getUniqueId();
-        plugin.getServer().getScheduler().runTaskAsynchronously(plugin, () -> {
+        plugin.scheduler().runAsync(() -> {
             PlayerSnapshot snapshot;
             try {
                 byte[] payload = store.snapshotPayload(uuid, id);
@@ -251,7 +251,13 @@ public final class InvSyncCommand implements CommandExecutor, TabCompleter {
                 return;
             }
 
-            plugin.getServer().getScheduler().runTask(plugin, () -> {
+            Player holder = Bukkit.getPlayer(uuid);
+            if (holder == null) {
+                sender.sendMessage(plugin.messages().text("&cThe player left before the restore could be applied."));
+                return;
+            }
+            // The inventory belongs to the player's own thread on Folia.
+            plugin.scheduler().runAtEntity(holder, () -> {
                 Player online = Bukkit.getPlayer(uuid);
                 if (online == null || !sync.isSynchronised(uuid)) {
                     sender.sendMessage(plugin.messages().text("&cThe player left before the restore could be applied."));
