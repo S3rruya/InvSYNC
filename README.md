@@ -20,7 +20,7 @@
 
 # InvSYNC
 
-Cross-server player data synchronisation over MySQL, for Paper 1.21+.
+Cross-server player data synchronisation over MySQL, for Paper and Folia 1.21+.
 
 Author: LucasTHCR - <https://dc.gg/paperstream>
 
@@ -118,7 +118,7 @@ loads the data anyway and can duplicate items. The default is `deny`.
 mvn clean package
 ```
 
-Produces `target/InvSYNC-1.0-RELEASE.jar`. MySQL Connector and HikariCP are shaded
+Produces `target/InvSYNC-<version>.jar`. MySQL Connector and HikariCP are shaded
 and relocated, so the jar has no external dependencies.
 
 ## Tests
@@ -158,8 +158,6 @@ serialisation itself and the real Vault path.
   can prevent that. Pointing the economy plugin at a shared database is the better
   answer. See `docs/vault-economy-plan.md`.
 - Homes, claims and other plugin data are not synchronised.
-- Folia is not supported. Scheduling is confined to a few call sites, so adding
-  it later is not a rewrite.
 
 ## Metrics
 
