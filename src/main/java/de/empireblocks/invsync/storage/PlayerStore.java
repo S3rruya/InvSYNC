@@ -25,6 +25,8 @@ import java.sql.PreparedStatement;
 import java.sql.ResultSet;
 import java.sql.SQLException;
 import java.util.ArrayList;
+import java.util.Collection;
+import java.util.Collections;
 import java.util.List;
 import java.util.UUID;
 
@@ -154,6 +156,37 @@ public final class PlayerStore {
             statement.setString(1, serverId);
             return statement.executeUpdate();
         }
+    }
+
+    /**
+     * Keeps the claims of a live server fresh. Without it a claim only moved on login
+     * and auto-save, so a player online for longer than stale-after-ms looked abandoned
+     * and the next server took the data over while it was still in use.
+     */
+    public int heartbeat(Collection<UUID> uuids) throws SQLException {
+        if (uuids.isEmpty()) {
+            return 0;
+        }
+        List<UUID> all = new ArrayList<>(uuids);
+        long now = System.currentTimeMillis();
+        int touched = 0;
+        try (Connection connection = database.connection()) {
+            for (int from = 0; from < all.size(); from += 500) {
+                List<UUID> chunk = all.subList(from, Math.min(all.size(), from + 500));
+                String marks = String.join(",", Collections.nCopies(chunk.size(), "?"));
+                try (PreparedStatement statement = connection.prepareStatement(
+                        "UPDATE " + database.playersTable()
+                                + " SET held_since = ? WHERE holder = ? AND uuid IN (" + marks + ")")) {
+                    statement.setLong(1, now);
+                    statement.setString(2, serverId);
+                    for (int i = 0; i < chunk.size(); i++) {
+                        statement.setString(3 + i, chunk.get(i).toString());
+                    }
+                    touched += statement.executeUpdate();
+                }
+            }
+        }
+        return touched;
     }
 
     public String holderOf(UUID uuid) throws SQLException {

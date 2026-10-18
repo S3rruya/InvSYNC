@@ -6,7 +6,7 @@
 
     <groupId>de.empireblocks</groupId>
     <artifactId>InvSYNC</artifactId>
-    <version>1.2.0-RELEASE</version>
+    <version>1.2.1-RELEASE</version>
     <packaging>jar</packaging>
 
     <name>InvSYNC</name>

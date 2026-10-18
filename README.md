@@ -48,8 +48,11 @@ back. The next server waits for the handover, not for a timer. Two servers can
 never hold the same player at once.
 
 **Everything happens before the player enters the world.** Claiming, reading and
-decoding run in the pre-login phase. A failure ends as a login refusal rather
-than a half applied inventory.
+decoding run in the configuration phase, after a proxy has already dropped the
+player from the previous server and before they spawn. A failure ends as a login
+refusal rather than a half applied inventory. Behind a proxy this needs Paper
+1.21.7 or newer; older servers claim in pre-login, which is too early for a
+proxy switch.
 
 **Failures never destroy data.**
 
@@ -62,6 +65,7 @@ than a half applied inventory.
 | Database unreachable at save | Write parked on disk and retried; ownership stays held so no other server serves the outdated revision |
 | Inventory cannot be read | Previous revision stays, ownership handed back |
 | Server crashed while holding rows | Released automatically on next start |
+| A save was refused | Kept on disk, `/invsync backups` lists it, `/invsync restore <player> local:<id>` applies it |
 
 **Empty is not the same as missing.** A synchronised but empty inventory is
 applied, a section that is switched off is left alone. Collapsing the two
@@ -92,7 +96,8 @@ than the version that last wrote the data.
 | `/invsync save <player>` | Write their data now |
 | `/invsync unlock <player>` | Release data stuck on a server that will not come back |
 | `/invsync snapshots <player>` | List restorable copies |
-| `/invsync restore <player> <id>` | Roll back to a copy |
+| `/invsync backups <player>` | List copies kept on this server's disk |
+| `/invsync restore <player> <id>` | Roll back to a snapshot, or `local:<id>` for a copy listed by `backups` |
 | `/invsync reload` | Re-read config.yml |
 
 Permissions: `invsync.admin` covers all of them, or grant

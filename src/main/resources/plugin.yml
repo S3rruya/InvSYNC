@@ -11,7 +11,7 @@ softdepend: [Vault]
 commands:
   invsync:
     description: InvSYNC administration
-    usage: /invsync <status|save|unlock|snapshots|restore|reload>
+    usage: /invsync <status|save|unlock|snapshots|backups|restore|reload>
     permission: invsync.admin
     aliases: [isync, invs]
 
@@ -32,6 +32,7 @@ permissions:
       invsync.admin.save: true
       invsync.admin.unlock: true
       invsync.admin.snapshots: true
+      invsync.admin.backups: true
       invsync.admin.restore: true
       invsync.admin.reload: true
 
@@ -46,6 +47,9 @@ permissions:
     default: op
   invsync.admin.snapshots:
     description: "Use /invsync snapshots"
+    default: op
+  invsync.admin.backups:
+    description: "Use /invsync backups"
     default: op
   invsync.admin.restore:
     description: "Use /invsync restore"

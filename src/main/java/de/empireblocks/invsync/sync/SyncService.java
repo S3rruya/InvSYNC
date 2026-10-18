@@ -32,6 +32,7 @@ import org.bukkit.entity.Player;
 import java.io.IOException;
 import java.sql.SQLException;
 import java.util.Collection;
+import java.util.HashSet;
 import java.util.Map;
 import java.util.Set;
 import java.util.UUID;
@@ -157,7 +158,7 @@ public final class SyncService {
             return outcome(uuid, LoginStatus.READY, snapshot, name);
         } catch (CodecException e) {
             plugin.getLogger().log(Level.SEVERE, "Stored data of " + name + " could not be decoded", e);
-            keepForensicCopy(uuid, stored.payload());
+            keepForensicCopy(uuid, stored.payload(), "unreadable");
             if (settings.onLoadError == Settings.OnLoadError.DENY) {
                 releaseQuietly(uuid);
                 return outcome(uuid, LoginStatus.LOAD_ERROR_DENY, null, name);
@@ -316,8 +317,9 @@ public final class SyncService {
             if (!store.save(uuid, name, payload, snapshot.dataVersion, release)) {
                 // Another server owns the row and its data is newer than ours.
                 plugin.getLogger().severe("Ownership of " + name
-                        + " was lost before the save completed, skipping to avoid overwriting newer data");
-                keepForensicCopy(uuid, payload);
+                        + " was lost before the save completed, skipping to avoid overwriting newer data."
+                        + " The session was kept under plugins/InvSYNC/backups/, see /invsync backups " + name);
+                keepForensicCopy(uuid, payload, "refused");
                 return;
             }
             store.addSnapshot(uuid, payload, reason);
@@ -377,6 +379,28 @@ public final class SyncService {
         return pendingLogins.size();
     }
 
+    /** Everyone this server holds a claim for right now: sessions in the world and logins in flight. */
+    public Set<UUID> heldPlayers() {
+        Set<UUID> held = new HashSet<>(owned);
+        held.addAll(pendingLogins.keySet());
+        return held;
+    }
+
+    /**
+     * The connection closed before the player reached the world, for example a
+     * different plugin refused them during configuration. Their claim is released
+     * at once instead of locking them out of the network until the login expires.
+     */
+    public void abandonLogin(UUID uuid) {
+        LoginOutcome outcome = pendingLogins.remove(uuid);
+        if (outcome == null) {
+            return;
+        }
+        debug("Login of " + outcome.name() + " ended before the join, releasing their data");
+        owned.remove(uuid);
+        releaseAsync(uuid);
+    }
+
     /** Releases logins that never turned into a join. */
     public void expireStaleLogins() {
         long cutoff = System.currentTimeMillis() - LOGIN_HANDOVER_TIMEOUT_MS;
@@ -420,14 +444,14 @@ public final class SyncService {
         }
     }
 
-    private void keepForensicCopy(UUID uuid, byte[] payload) {
+    private void keepForensicCopy(UUID uuid, byte[] payload, String reason) {
         if (payload == null) {
             return;
         }
         try {
-            localStore.writeBackup(uuid, payload, "unreadable");
+            localStore.writeBackup(uuid, payload, reason);
         } catch (IOException e) {
-            plugin.getLogger().log(Level.WARNING, "Could not keep a copy of the unreadable data", e);
+            plugin.getLogger().log(Level.WARNING, "Could not keep a local copy of the data of " + uuid, e);
         }
     }
 

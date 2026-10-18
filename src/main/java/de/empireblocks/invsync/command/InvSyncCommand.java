@@ -25,6 +25,9 @@ import de.empireblocks.invsync.data.PlayerSnapshot;
 import de.empireblocks.invsync.storage.LocalStore;
 import de.empireblocks.invsync.storage.PlayerStore;
 import de.empireblocks.invsync.sync.SyncService;
+import net.kyori.adventure.text.Component;
+import net.kyori.adventure.text.event.ClickEvent;
+import net.kyori.adventure.text.event.HoverEvent;
 import org.bukkit.Bukkit;
 import org.bukkit.command.Command;
 import org.bukkit.command.CommandExecutor;
@@ -32,6 +35,8 @@ import org.bukkit.command.CommandSender;
 import org.bukkit.command.TabCompleter;
 import org.bukkit.entity.Player;
 
+import java.io.IOException;
+import java.nio.file.Path;
 import java.sql.SQLException;
 import java.time.Instant;
 import java.time.ZoneId;
@@ -46,7 +51,7 @@ import java.util.logging.Level;
 public final class InvSyncCommand implements CommandExecutor, TabCompleter {
 
     private static final List<String> SUBCOMMANDS =
-            List.of("status", "save", "unlock", "snapshots", "restore", "reload");
+            List.of("status", "save", "unlock", "snapshots", "backups", "restore", "reload");
 
     private static final DateTimeFormatter TIME =
             DateTimeFormatter.ofPattern("yyyy-MM-dd HH:mm:ss").withZone(ZoneId.systemDefault());
@@ -83,6 +88,7 @@ public final class InvSyncCommand implements CommandExecutor, TabCompleter {
             case "save" -> save(sender, args);
             case "unlock" -> unlock(sender, args);
             case "snapshots" -> snapshots(sender, args);
+            case "backups" -> backups(sender, args);
             case "restore" -> restore(sender, args);
             case "reload" -> {
                 plugin.reloadSettings();
@@ -208,11 +214,75 @@ public final class InvSyncCommand implements CommandExecutor, TabCompleter {
         });
     }
 
+    // -------------------------------------------------------------- backups
+
+    /** Copies on this server's disk: refused saves, unreadable rows, state before an apply. */
+    private void backups(CommandSender sender, String[] args) {
+        if (args.length < 2) {
+            sender.sendMessage(plugin.messages().text("&cUsage: /invsync backups <player>"));
+            return;
+        }
+        String name = args[1];
+        plugin.scheduler().runAsync(() -> {
+            UUID uuid;
+            try {
+                uuid = resolve(name);
+            } catch (SQLException e) {
+                sender.sendMessage(plugin.messages().text("&cDatabase error: " + e.getMessage()));
+                return;
+            }
+            if (uuid == null) {
+                plugin.messages().send(sender, "player-not-found");
+                return;
+            }
+            List<Path> files = localStore.listBackups(uuid);
+            if (files.isEmpty()) {
+                sender.sendMessage(plugin.messages().text("&eNo local copies of &f" + name + " &eon this server."));
+                return;
+            }
+            sender.sendMessage(plugin.messages().text("&b" + files.size() + " &7local cop" + (files.size() == 1 ? "y" : "ies")
+                    + " of &f" + name + " &7on this server, newest first. Click one to fill in the restore command."));
+            for (Path path : files) {
+                // <uuid>-<millis>-<reason>.snapshot. The millis are the id: stable while new copies arrive.
+                String rest = path.getFileName().toString();
+                rest = rest.substring(37, rest.length() - ".snapshot".length());
+                int dash = rest.indexOf('-');
+                if (dash <= 0) {
+                    continue;
+                }
+                String id = rest.substring(0, dash);
+                String time = id;
+                try {
+                    time = TIME.format(Instant.ofEpochMilli(Long.parseLong(id)));
+                } catch (NumberFormatException ignored) {
+                    // keep the raw part
+                }
+                String command = "/invsync restore " + name + " local:" + id;
+                sender.sendMessage(plugin.messages().text("  &7" + time + " &8| &7" + describe(rest.substring(dash + 1))
+                                + " &8| &flocal:" + id)
+                        .clickEvent(ClickEvent.suggestCommand(command))
+                        .hoverEvent(HoverEvent.showText(Component.text(command))));
+            }
+            sender.sendMessage(plugin.messages().text("&7The player has to be online on this server for the restore."));
+        });
+    }
+
+    private static String describe(String reason) {
+        return switch (reason) {
+            case "refused" -> "&csave refused after a server switch";
+            // 1.2.0 and older also filed refused saves under this name.
+            case "unreadable" -> "&crefused save after a server switch, or stored data that could not be read";
+            case "superseded" -> "&eparked save that was outdated";
+            case "before-apply" -> "state on this server before synchronised data was applied";
+            default -> reason;
+        };
+    }
+
     // -------------------------------------------------------------- restore
 
     private void restore(CommandSender sender, String[] args) {
         if (args.length < 3) {
-            sender.sendMessage(plugin.messages().text("&cUsage: /invsync restore <player> <id>"));
+            sender.sendMessage(plugin.messages().text("&cUsage: /invsync restore <player> <id|local:id>"));
             return;
         }
         Player target = Bukkit.getPlayerExact(args[1]);
@@ -224,30 +294,50 @@ public final class InvSyncCommand implements CommandExecutor, TabCompleter {
             sender.sendMessage(plugin.messages().text("&c" + target.getName() + " is not being synchronised right now."));
             return;
         }
+        String source = args[2].toLowerCase(Locale.ROOT);
+        boolean local = source.startsWith("local:");
         long id;
         try {
-            id = Long.parseLong(args[2]);
+            id = Long.parseLong(local ? source.substring("local:".length()) : source);
         } catch (NumberFormatException e) {
-            sender.sendMessage(plugin.messages().text("&cThat is not a snapshot id."));
+            sender.sendMessage(plugin.messages().text("&cThat is not a snapshot id or local:<id>."));
             return;
         }
+        String label = local ? "local copy " + TIME.format(Instant.ofEpochMilli(id)) : "snapshot #" + id;
 
         UUID uuid = target.getUniqueId();
         plugin.scheduler().runAsync(() -> {
             PlayerSnapshot snapshot;
             try {
-                byte[] payload = store.snapshotPayload(uuid, id);
-                if (payload == null) {
-                    sender.sendMessage(plugin.messages().text("&cNo snapshot #" + id + " for that player."));
-                    return;
+                byte[] payload;
+                if (local) {
+                    String marker = uuid + "-" + id + "-";
+                    List<Path> matches = localStore.listBackups(uuid).stream()
+                            .filter(file -> file.getFileName().toString().startsWith(marker))
+                            .toList();
+                    if (matches.size() != 1) {
+                        sender.sendMessage(plugin.messages().text("&c" + (matches.isEmpty() ? "No" : "More than one")
+                                + " local copy local:" + id + " for that player, see /invsync backups " + target.getName()));
+                        return;
+                    }
+                    payload = localStore.readBackup(matches.get(0));
+                } else {
+                    payload = store.snapshotPayload(uuid, id);
+                    if (payload == null) {
+                        sender.sendMessage(plugin.messages().text("&cNo snapshot #" + id + " for that player."));
+                        return;
+                    }
                 }
                 snapshot = Codec.decodeSnapshot(payload);
                 snapshot.decode();
             } catch (SQLException e) {
                 sender.sendMessage(plugin.messages().text("&cDatabase error: " + e.getMessage()));
                 return;
+            } catch (IOException e) {
+                sender.sendMessage(plugin.messages().text("&cThat local copy cannot be read: " + e.getMessage()));
+                return;
             } catch (CodecException e) {
-                sender.sendMessage(plugin.messages().text("&cThat snapshot cannot be read: " + e.getMessage()));
+                sender.sendMessage(plugin.messages().text("&cThat copy cannot be read: " + e.getMessage()));
                 return;
             }
 
@@ -264,13 +354,21 @@ public final class InvSyncCommand implements CommandExecutor, TabCompleter {
                     return;
                 }
                 try {
+                    // What the restore replaces stays restorable as a snapshot.
+                    byte[] current = Codec.encodeSnapshot(PlayerSnapshot.capture(online, plugin.settings()));
                     snapshot.apply(online, plugin.settings());
                     // Persist immediately, so the restore survives a crash.
                     sync.captureAndSave(online, false, "restore");
-                    sender.sendMessage(plugin.messages().text("&aRestored snapshot &f#" + id
-                            + " &afor &f" + online.getName() + "&a."));
-                    plugin.getLogger().warning(sender.getName() + " restored snapshot #" + id
-                            + " for " + online.getName());
+                    plugin.scheduler().runAsync(() -> {
+                        try {
+                            store.addSnapshot(uuid, current, "before-restore");
+                        } catch (SQLException e) {
+                            plugin.getLogger().log(Level.WARNING, "Could not keep the state before the restore", e);
+                        }
+                    });
+                    sender.sendMessage(plugin.messages().text("&aRestored " + label
+                            + " &afor &f" + online.getName() + "&a. The previous state is kept as a snapshot."));
+                    plugin.getLogger().warning(sender.getName() + " restored " + label + " for " + online.getName());
                 } catch (CodecException e) {
                     sender.sendMessage(plugin.messages().text("&cRestore failed: " + e.getMessage()));
                 }
@@ -292,7 +390,8 @@ public final class InvSyncCommand implements CommandExecutor, TabCompleter {
         sender.sendMessage(plugin.messages().text("  &f/invsync save <player> &8- &7write their data now"));
         sender.sendMessage(plugin.messages().text("  &f/invsync unlock <player> &8- &7release data stuck on a dead server"));
         sender.sendMessage(plugin.messages().text("  &f/invsync snapshots <player> &8- &7list restorable copies"));
-        sender.sendMessage(plugin.messages().text("  &f/invsync restore <player> <id> &8- &7roll back to a copy"));
+        sender.sendMessage(plugin.messages().text("  &f/invsync backups <player> &8- &7list copies on this server's disk"));
+        sender.sendMessage(plugin.messages().text("  &f/invsync restore <player> <id|local:id> &8- &7roll back to a copy"));
         sender.sendMessage(plugin.messages().text("  &f/invsync reload &8- &7re-read config.yml"));
     }
 

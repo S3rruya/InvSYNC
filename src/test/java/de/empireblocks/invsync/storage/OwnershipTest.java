@@ -138,6 +138,54 @@ class OwnershipTest {
     }
 
     @Test
+    @DisplayName("a live server keeps its claim past the stale window through the heartbeat")
+    void heartbeatKeepsLiveClaim() throws Exception {
+        UUID player = UUID.randomUUID();
+        serverA.acquire(player, "Steve");
+
+        // Twice the stale window (2000 ms in the test settings), refreshed like the task does.
+        long end = System.currentTimeMillis() + 4500;
+        while (System.currentTimeMillis() < end) {
+            assertEquals(1, serverA.heartbeat(List.of(player)));
+            assertEquals(PlayerStore.Ownership.BUSY, serverB.acquire(player, "Steve"));
+            Thread.sleep(400);
+        }
+        assertEquals("server-a", serverA.holderOf(player));
+    }
+
+    @Test
+    @DisplayName("heartbeat never touches a claim held by another server")
+    void heartbeatIsScopedToOwnClaims() throws Exception {
+        UUID player = UUID.randomUUID();
+        serverA.acquire(player, "Steve");
+        Thread.sleep(2200);
+        assertEquals(0, serverB.heartbeat(List.of(player)));
+        // Still abandoned from B's point of view, the refresh did not count for A.
+        assertEquals(PlayerStore.Ownership.TAKEN, serverB.acquire(player, "Steve"));
+    }
+
+    @Test
+    @DisplayName("proxy switch: the next server waits for the final save of the previous one")
+    void proxySwitchWaitsForTheFinalSave() throws Exception {
+        UUID player = UUID.randomUUID();
+        serverA.acquire(player, "Steve");
+        serverA.save(player, "Steve", payload("auto-save"), 1, false);
+
+        // The player stays on A past the stale window, A keeps refreshing.
+        for (int i = 0; i < 6; i++) {
+            Thread.sleep(400);
+            serverA.heartbeat(List.of(player));
+        }
+        // B claims while the proxy still has the player on A. It must not get the auto-save.
+        assertEquals(PlayerStore.Ownership.BUSY, serverB.acquire(player, "Steve"));
+
+        // The proxy drops the player from A, A writes the session and hands over.
+        assertTrue(serverA.save(player, "Steve", payload("final"), 1, true));
+        assertEquals(PlayerStore.Ownership.TAKEN, serverB.acquire(player, "Steve"));
+        assertArrayEqualsUtf8("final", serverB.load(player).payload());
+    }
+
+    @Test
     @DisplayName("crash recovery releases only this server's own claims")
     void crashRecoveryIsScopedToOwnServer() throws Exception {
         UUID mine = UUID.randomUUID();

@@ -62,20 +62,22 @@ sync:
 #  releases ownership. Server B waits for that release
 #  before it loads anything. Without this, B can read the
 #  data before A has written it - that is how items get
-#  duplicated on network switches.
+#  lost or duplicated on network switches.
 #
-#  All of this happens during login, before the player
-#  enters the world. A player is never in-game holding an
-#  inventory that is about to be replaced.
+#  B waits during the configuration phase (Paper 1.21.7+).
+#  A proxy only drops the player from A once B accepted the
+#  login, so that is the first moment A can save. The
+#  player is still not in the world at that point.
 # ---------------------------------------------------------
 ownership:
   # How long B waits for A to release the data, in ms.
   # Covers proxy switches on a slow network. 3000 is safe.
   wait-ms: 3000
 
-  # A lock older than this is considered abandoned (server
-  # crashed while holding it) and may be taken over.
-  # Must be clearly longer than wait-ms.
+  # A lock not refreshed for this long is considered
+  # abandoned (server crashed while holding it) and may be
+  # taken over. A running server refreshes its locks every
+  # quarter of this time. Must be clearly longer than wait-ms.
   stale-after-ms: 60000
 
   # What to do if the wait runs out and the other server

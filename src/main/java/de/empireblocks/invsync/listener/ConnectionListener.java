@@ -18,9 +18,11 @@
 
 package de.empireblocks.invsync.listener;
 
+import com.destroystokyo.paper.event.player.PlayerConnectionCloseEvent;
 import de.empireblocks.invsync.InvSync;
 import de.empireblocks.invsync.economy.EconomyService;
 import de.empireblocks.invsync.sync.SyncService;
+import net.kyori.adventure.text.Component;
 import org.bukkit.event.EventHandler;
 import org.bukkit.event.EventPriority;
 import org.bukkit.event.Listener;
@@ -31,38 +33,47 @@ import org.bukkit.event.player.PlayerQuitEvent;
 /**
  * Claims, reads and decodes before the player exists in the world. A failure
  * ends as a login refusal instead of a half applied inventory.
+ * <p>
+ * Where the server has a configuration phase event the claim happens there, see
+ * {@link ConfigurationListener}. Pre-login is too early behind a proxy: the proxy
+ * keeps the player on the previous server until this one has accepted the login,
+ * so the previous server cannot have saved yet.
  */
 public final class ConnectionListener implements Listener {
 
     private final InvSync plugin;
     private final SyncService sync;
     private final EconomyService economy;
+    private final boolean claimOnPreLogin;
 
-    public ConnectionListener(InvSync plugin, SyncService sync, EconomyService economy) {
+    public ConnectionListener(InvSync plugin, SyncService sync, EconomyService economy, boolean claimOnPreLogin) {
         this.plugin = plugin;
         this.sync = sync;
         this.economy = economy;
+        this.claimOnPreLogin = claimOnPreLogin;
     }
 
     @EventHandler(priority = EventPriority.HIGH)
     public void onPreLogin(AsyncPlayerPreLoginEvent event) {
-        if (event.getLoginResult() != AsyncPlayerPreLoginEvent.Result.ALLOWED) {
+        if (!claimOnPreLogin || event.getLoginResult() != AsyncPlayerPreLoginEvent.Result.ALLOWED) {
             return;
         }
-        SyncService.LoginOutcome outcome = sync.prepareLogin(event.getUniqueId(), event.getName());
-        switch (outcome.status()) {
-            case BUSY -> event.disallow(AsyncPlayerPreLoginEvent.Result.KICK_OTHER,
-                    plugin.messages().plain("kick-locked"));
-            case LOAD_ERROR_DENY -> event.disallow(AsyncPlayerPreLoginEvent.Result.KICK_OTHER,
-                    plugin.messages().plain("kick-load-error"));
-            case NEWER_DATA -> event.disallow(AsyncPlayerPreLoginEvent.Result.KICK_OTHER,
-                    plugin.messages().plain("kick-newer-data"));
-            case DATABASE_ERROR_DENY -> event.disallow(AsyncPlayerPreLoginEvent.Result.KICK_OTHER,
-                    plugin.messages().plain("kick-database"));
-            default -> {
-                // Allowed, the outcome waits for the join event.
-            }
+        Component refusal = refusal(plugin, sync.prepareLogin(event.getUniqueId(), event.getName()));
+        if (refusal != null) {
+            event.disallow(AsyncPlayerPreLoginEvent.Result.KICK_OTHER, refusal);
         }
+    }
+
+    /** The kick message for an outcome, or null when the login may continue. */
+    static Component refusal(InvSync plugin, SyncService.LoginOutcome outcome) {
+        return switch (outcome.status()) {
+            case BUSY -> plugin.messages().plain("kick-locked");
+            case LOAD_ERROR_DENY -> plugin.messages().plain("kick-load-error");
+            case NEWER_DATA -> plugin.messages().plain("kick-newer-data");
+            case DATABASE_ERROR_DENY -> plugin.messages().plain("kick-database");
+            // Allowed, the outcome waits for the join event.
+            default -> null;
+        };
     }
 
     // Late, so join kit plugins do not fight the restored inventory.
@@ -80,5 +91,11 @@ public final class ConnectionListener implements Listener {
     @EventHandler(priority = EventPriority.MONITOR)
     public void onQuit(PlayerQuitEvent event) {
         sync.handleQuit(event.getPlayer());
+    }
+
+    // Also fires for connections that never reached the world. Those still hold a claim.
+    @EventHandler(priority = EventPriority.MONITOR)
+    public void onConnectionClose(PlayerConnectionCloseEvent event) {
+        sync.abandonLogin(event.getPlayerUniqueId());
     }
 }

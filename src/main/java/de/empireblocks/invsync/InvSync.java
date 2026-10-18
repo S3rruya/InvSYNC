@@ -22,6 +22,7 @@ import de.empireblocks.invsync.util.SchedulerAdapter;
 import de.empireblocks.invsync.command.InvSyncCommand;
 import de.empireblocks.invsync.config.Settings;
 import de.empireblocks.invsync.economy.EconomyService;
+import de.empireblocks.invsync.listener.ConfigurationListener;
 import de.empireblocks.invsync.listener.ConnectionListener;
 import de.empireblocks.invsync.metrics.BStatsSetup;
 import de.empireblocks.invsync.storage.Database;
@@ -29,6 +30,7 @@ import de.empireblocks.invsync.storage.LocalStore;
 import de.empireblocks.invsync.storage.PlayerStore;
 import de.empireblocks.invsync.sync.SyncService;
 import de.empireblocks.invsync.task.AutoSaveTask;
+import de.empireblocks.invsync.task.HeartbeatTask;
 import de.empireblocks.invsync.task.MaintenanceTask;
 import de.empireblocks.invsync.task.PendingRetryTask;
 import de.empireblocks.invsync.util.Messages;
@@ -85,7 +87,16 @@ public final class InvSync extends JavaPlugin {
 
         recoverFromCrash();
 
-        getServer().getPluginManager().registerEvents(new ConnectionListener(this, sync, economy), this);
+        boolean configurationPhase = ConfigurationListener.available();
+        getServer().getPluginManager().registerEvents(
+                new ConnectionListener(this, sync, economy, !configurationPhase), this);
+        if (configurationPhase) {
+            getServer().getPluginManager().registerEvents(new ConfigurationListener(this, sync), this);
+        } else {
+            getLogger().warning("This server has no configuration phase event (Paper 1.21.7+), so data is claimed "
+                    + "in pre-login. Behind a proxy that is before the previous server could save, and server "
+                    + "switches will be refused until it times out. Update Paper to use InvSYNC behind a proxy.");
+        }
         PluginCommand command = getCommand("invsync");
         if (command != null) {
             InvSyncCommand executor = new InvSyncCommand(this, sync, store, localStore);
@@ -179,6 +190,9 @@ public final class InvSync extends JavaPlugin {
             long ticks = settings.autoSaveMinutes * 60L * 20L;
             scheduler.globalTimer(new AutoSaveTask(this, sync), ticks, ticks);
         }
+
+        // Refreshes every quarter of the stale window, so three rounds can be missed before a live claim looks abandoned.
+        scheduler.asyncTimer(new HeartbeatTask(this, sync, store, localStore), 20L, 20L);
 
         long retryTicks = settings.pendingRetrySeconds * 20L;
         scheduler.asyncTimer(new PendingRetryTask(this, store, localStore), 20L * 20L, retryTicks);

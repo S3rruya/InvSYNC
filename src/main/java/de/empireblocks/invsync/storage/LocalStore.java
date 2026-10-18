@@ -28,7 +28,9 @@ import java.nio.file.StandardCopyOption;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Comparator;
+import java.util.HashSet;
 import java.util.List;
+import java.util.Set;
 import java.util.UUID;
 
 /**
@@ -113,6 +115,23 @@ public final class LocalStore {
         return files == null ? 0 : files.length;
     }
 
+    /** Players with a parked save. Read from the file names, the payloads stay on disk. */
+    public Set<UUID> pendingUuids() {
+        Set<UUID> uuids = new HashSet<>();
+        File[] files = pendingDir.toFile().listFiles((dir, name) -> name.endsWith(".pending"));
+        if (files == null) {
+            return uuids;
+        }
+        for (File file : files) {
+            try {
+                uuids.add(UUID.fromString(file.getName().substring(0, 36)));
+            } catch (IllegalArgumentException | IndexOutOfBoundsException ignored) {
+                // Not one of ours.
+            }
+        }
+        return uuids;
+    }
+
     // -------------------------------------------------------------- backups
 
     public void writeBackup(UUID uuid, byte[] payload, String reason) throws IOException {
@@ -121,8 +140,38 @@ public final class LocalStore {
         prune(uuid);
     }
 
+    /** Local copies of a player, newest first. */
+    public List<Path> listBackups(UUID uuid) {
+        File[] files = backupDir.toFile().listFiles(
+                (dir, name) -> name.startsWith(uuid.toString()) && name.endsWith(".snapshot"));
+        if (files == null) {
+            return List.of();
+        }
+        Arrays.sort(files, Comparator.comparing(File::getName).reversed());
+        List<Path> paths = new ArrayList<>();
+        for (File file : files) {
+            paths.add(file.toPath());
+        }
+        return paths;
+    }
+
+    public byte[] readBackup(Path file) throws IOException {
+        return Files.readAllBytes(file);
+    }
+
+    /**
+     * Copies of saves the database refused are the only place that session still
+     * exists, so they never rotate out. Only the routine copies are pruned.
+     */
+    private static boolean isKeptForever(String name) {
+        return name.endsWith("-refused.snapshot")
+                || name.endsWith("-unreadable.snapshot")
+                || name.endsWith("-superseded.snapshot");
+    }
+
     private void prune(UUID uuid) {
-        File[] files = backupDir.toFile().listFiles((dir, name) -> name.startsWith(uuid.toString()));
+        File[] files = backupDir.toFile().listFiles(
+                (dir, name) -> name.startsWith(uuid.toString()) && !isKeptForever(name));
         if (files == null || files.length <= LOCAL_BACKUPS_KEPT) {
             return;
         }
