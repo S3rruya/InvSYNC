@@ -99,13 +99,36 @@ public final class LocalStore {
         return Files.newDirectoryStream(pendingDir, "*.pending");
     }
 
+    public static final class InvalidPending extends IOException {
+        public InvalidPending(String message) { super(message); }
+        public InvalidPending(String message, Throwable cause) { super(message, cause); }
+    }
+
+    public static UUID pendingOwner(Path file) throws IOException {
+        String name = file.getFileName().toString();
+        if (name.length() >= 37 && (name.charAt(36) == '-' || name.substring(36).equals(".pending"))) {
+            try {
+                UUID id = UUID.fromString(name.substring(0, 36));
+                if (id.toString().equalsIgnoreCase(name.substring(0, 36))) return id;
+            } catch (IllegalArgumentException ignored) { }
+        }
+        throw new IOException("Cannot identify the owner of a pending file");
+    }
+
+    public void quarantine(Path file) throws IOException {
+        Path target = file.resolveSibling(file.getFileName() + ".quarantined");
+        if (Files.exists(target)) target = file.resolveSibling(file.getFileName() + "." + UUID.randomUUID() + ".quarantined");
+        Files.move(file, target, StandardCopyOption.ATOMIC_MOVE);
+    }
+
     public Pending readPending(Path file) throws IOException {
         try (DataInputStream in = new DataInputStream(Files.newInputStream(file))) {
             int magic = in.readInt();
             if (magic != PENDING_MAGIC && magic != LEGACY_MAGIC) {
-                throw new IOException("Unknown pending format in " + file.getFileName());
+                throw new InvalidPending("Unknown pending format in " + file.getFileName());
             }
             UUID uuid = UUID.fromString(in.readUTF());
+            if (!uuid.equals(pendingOwner(file))) throw new InvalidPending("Pending owner does not match its filename");
             String name = in.readUTF();
             int dataVersion = in.readInt();
             PlayerStore.WriteTicket ticket = null;
@@ -115,16 +138,16 @@ public final class LocalStore {
             }
             int size = in.readInt();
             if (size < 0 || size > MAX_PAYLOAD || size > Files.size(file)) {
-                throw new IOException("Invalid pending payload size");
+                throw new InvalidPending("Invalid pending payload size");
             }
             byte[] payload = new byte[size];
             in.readFully(payload);
             if (in.read() != -1) {
-                throw new IOException("Trailing data in pending inventory");
+                throw new InvalidPending("Trailing data in pending inventory");
             }
             return new Pending(file, uuid, name.isEmpty() ? null : name, dataVersion, ticket, payload);
-        } catch (IllegalArgumentException e) {
-            throw new IOException("Invalid pending record in " + file.getFileName(), e);
+        } catch (IllegalArgumentException | java.io.EOFException | java.io.UTFDataFormatException e) {
+            throw new InvalidPending("Invalid pending record in " + file.getFileName(), e);
         }
     }
 

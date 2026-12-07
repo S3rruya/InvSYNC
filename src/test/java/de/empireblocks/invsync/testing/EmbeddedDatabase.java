@@ -42,6 +42,7 @@ public final class EmbeddedDatabase implements AutoCloseable {
     private final int port;
     private final String schema;
     private final String password;
+    private Database testConnections;
 
     public EmbeddedDatabase() throws Exception {
         String externalPort = System.getenv("INVSYNC_LAB_PORT");
@@ -80,7 +81,7 @@ public final class EmbeddedDatabase implements AutoCloseable {
         config.set("database.name", schema);
         config.set("database.user", server == null ? schema : "root");
         config.set("database.password", password);
-        config.set("database.pool-size", 4);
+        config.set("database.pool-size", 8);
         config.set("ownership.wait-ms", 200);
         config.set("ownership.stale-after-ms", 2000);
         config.set("snapshots.keep-per-player", 5);
@@ -90,9 +91,11 @@ public final class EmbeddedDatabase implements AutoCloseable {
     /** A store that behaves like an independent server sharing the same database. */
     public PlayerStore storeFor(String serverId) throws SQLException {
         Settings settings = settingsFor(serverId);
-        Database database = new Database(settings);
-        database.initialise();
-        return new PlayerStore(database, settings);
+        if (testConnections == null) {
+            testConnections = new Database(settings);
+            testConnections.initialise();
+        }
+        return new PlayerStore(testConnections, settings);
     }
 
     public Database databaseFor(String serverId) throws SQLException {
@@ -115,6 +118,7 @@ public final class EmbeddedDatabase implements AutoCloseable {
 
     @Override
     public void close() throws Exception {
+        if (testConnections != null) testConnections.close();
         if (server != null) {
             server.stop();
         }

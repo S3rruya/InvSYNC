@@ -400,6 +400,38 @@ class OwnershipTest {
         assertEquals("server-a", serverB.holderOf(player));
     }
 
+    @Test
+    void unreadablePendingBlocksOnlyItsOwnerAcrossBackends(@TempDir Path folder) throws Exception {
+        UUID affected = UUID.randomUUID(), healthy = UUID.randomUUID();
+        LocalStore disk = new LocalStore(folder.toFile());
+        serverA.acquire(affected, "Affected");
+        serverA.acquire(healthy, "Healthy");
+        var ticket = serverA.reserveWrite(healthy, true);
+        disk.queuePending(healthy, "Healthy", 1, ticket, payload("last handover"));
+        byte[] bad = {7, 8, 9};
+        Path broken = folder.resolve("pending").resolve(affected + "-7.pending");
+        Files.write(broken, bad);
+        new PendingRetryTask(Logger.getAnonymousLogger(), serverA, disk).replay();
+        serverA.releaseOwnAfterCrash();
+        assertEquals(0, disk.pendingCount());
+        org.junit.jupiter.api.Assertions.assertArrayEquals(bad, Files.readAllBytes(broken.resolveSibling(broken.getFileName()+".quarantined")));
+        assertEquals(PlayerStore.Ownership.RECOVERY_HOLD, serverB.acquire(affected, "Affected"));
+        org.junit.jupiter.api.Assertions.assertThrows(java.sql.SQLException.class, () -> serverB.forceAcquire(affected));
+        assertEquals(PlayerStore.Ownership.TAKEN, serverB.acquire(healthy, "Healthy"));
+        assertArrayEqualsUtf8("last handover", serverB.load(healthy).payload());
+        assertTrue(serverA.forceRelease(affected));
+        assertEquals(PlayerStore.Ownership.TAKEN, serverB.acquire(affected, "Affected"));
+    }
+
+    @Test
+    void unidentifiablePendingRequiresOperatorAndRemainsIntact(@TempDir Path folder) throws Exception {
+        LocalStore disk = new LocalStore(folder.toFile());
+        Files.write(folder.resolve("pending/unidentified.pending"), new byte[]{1});
+        var recovery = new PendingRetryTask(Logger.getAnonymousLogger(), serverA, disk);
+        org.junit.jupiter.api.Assertions.assertThrows(java.io.IOException.class, recovery::replay);
+        assertEquals(1, disk.pendingCount());
+    }
+
     private void backdateLastSeen(UUID player) throws Exception {
         de.empireblocks.invsync.storage.Database database = OwnershipTest.database.databaseFor("cleanup");
         try (var connection = database.connection();

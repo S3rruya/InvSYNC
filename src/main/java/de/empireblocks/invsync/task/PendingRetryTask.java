@@ -57,21 +57,40 @@ public final class PendingRetryTask implements Runnable {
     public synchronized void replay() throws IOException, SQLException {
         try (var files = localStore.pendingFiles()) {
             for (Path path : files) {
-                LocalStore.Pending entry = localStore.readPending(path);
-                if (entry.ticket() == null) {
-                    // Older releases did not record session identity or why the inventory was saved.
-                    localStore.writeBackup(entry.uuid(), entry.payload(), "legacy");
-                    logger.warning("Unversioned parked save preserved for manual restore: " + entry.uuid());
-                } else {
-                    var result = store.save(entry.uuid(), entry.name(), entry.payload(), entry.dataVersion(), entry.ticket());
-                    if (result == PlayerStore.SaveResult.SUPERSEDED) {
-                        localStore.writeBackup(entry.uuid(), entry.payload(), "superseded");
-                    } else if (result == PlayerStore.SaveResult.APPLIED) {
-                        store.addSnapshot(entry.uuid(), entry.payload(), "recovered");
-                    }
+                try {
+                    replayFile(path);
+                } catch (LocalStore.InvalidPending corrupt) {
+                    var owner = LocalStore.pendingOwner(path);
+                    store.holdForRecovery(owner);
+                    localStore.quarantine(path);
+                    logger.severe("Unreadable inventory preserved for " + owner + ". Review this account before /invsync unlock.");
                 }
-                Files.delete(path);
             }
         }
+    }
+
+    private void replayFile(Path path) throws IOException, SQLException {
+        LocalStore.Pending entry = localStore.readPending(path);
+        if (entry.ticket() == null) {
+            // Older releases did not record session identity or why the inventory was saved.
+            localStore.writeBackup(entry.uuid(), entry.payload(), "legacy");
+            logger.warning("Unversioned parked save preserved for manual restore: " + entry.uuid());
+        } else {
+            PlayerStore.SaveResult result;
+            try {
+                result = store.save(entry.uuid(), entry.name(), entry.payload(), entry.dataVersion(), entry.ticket());
+            } catch (SQLException e) {
+                if (e.getCause() instanceof de.empireblocks.invsync.data.CodecException) {
+                    throw new LocalStore.InvalidPending("Unreadable inventory payload", e);
+                }
+                throw e;
+            }
+            if (result == PlayerStore.SaveResult.SUPERSEDED) {
+                localStore.writeBackup(entry.uuid(), entry.payload(), "superseded");
+            } else if (result == PlayerStore.SaveResult.APPLIED) {
+                store.addSnapshot(entry.uuid(), entry.payload(), "recovered");
+            }
+        }
+        Files.delete(path);
     }
 }

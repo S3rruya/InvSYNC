@@ -162,6 +162,7 @@ public final class Settings {
                 // it refuses to do that unless allowed. Only relevant without SSL, where
                 // there is no certificate to take the key from.
                 + (dbSsl ? "" : "&allowPublicKeyRetrieval=true")
+                + "&connectTimeout=" + connectionTimeoutMs + "&socketTimeout=" + Math.max(10000L, connectionTimeoutMs)
                 + "&characterEncoding=utf8"
                 + "&useUnicode=true"
                 + "&rewriteBatchedStatements=true";

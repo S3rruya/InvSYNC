@@ -37,10 +37,7 @@ import java.util.Map;
 import java.util.Set;
 import java.util.UUID;
 import java.util.concurrent.ConcurrentHashMap;
-import java.util.concurrent.ArrayBlockingQueue;
-import java.util.concurrent.ThreadPoolExecutor;
 import java.util.concurrent.TimeUnit;
-import java.util.concurrent.RejectedExecutionException;
 import java.util.logging.Level;
 
 /**
@@ -82,8 +79,8 @@ public final class SyncService {
     private final LocalStore localStore;
     private final EconomyService economy;
     private final VariableEnderChestsBridge variableChests;
-    private final ThreadPoolExecutor writers = new ThreadPoolExecutor(2, 2, 0, TimeUnit.SECONDS,
-            new ArrayBlockingQueue<>(512), Thread.ofPlatform().daemon().name("InvSYNC-writer-", 1).factory());
+    private final SessionWrites writers = new SessionWrites(2, 512);
+    private volatile long parkAfterNanos;
 
     private final Map<UUID, LoginOutcome> pendingLogins = new ConcurrentHashMap<>();
     private final Set<UUID> owned = ConcurrentHashMap.newKeySet();
@@ -116,6 +113,7 @@ public final class SyncService {
                     : LoginStatus.DATABASE_ERROR_LOCAL, null, name);
         }
 
+        if (ownership == PlayerStore.Ownership.RECOVERY_HOLD) return outcome(uuid, LoginStatus.LOAD_ERROR_DENY, null, name);
         if (ownership == PlayerStore.Ownership.BUSY) {
             if (settings.onTimeout != Settings.OnTimeout.TAKEOVER) {
                 return outcome(uuid, LoginStatus.BUSY, null, name);
@@ -195,23 +193,33 @@ public final class SyncService {
     }
 
     private PlayerStore.Ownership waitForOwnership(UUID uuid, String name, Settings settings) throws SQLException {
-        long deadline = System.currentTimeMillis() + settings.ownershipWaitMs;
-        while (true) {
-            PlayerStore.Ownership ownership = store.acquire(uuid, name);
-            if (ownership != PlayerStore.Ownership.BUSY || System.currentTimeMillis() >= deadline) {
-                return ownership;
-            }
+        long deadline = System.nanoTime() + TimeUnit.MILLISECONDS.toNanos(settings.ownershipWaitMs);
+        long delay = 40;
+        PlayerStore.Ownership ownership = store.acquire(uuid, name);
+        while (ownership == PlayerStore.Ownership.BUSY) {
+            long left = deadline - System.nanoTime();
+            if (left <= 0) break;
             try {
-                Thread.sleep(100L);
+                TimeUnit.NANOSECONDS.sleep(Math.min(left, TimeUnit.MILLISECONDS.toNanos(delay)));
             } catch (InterruptedException e) {
                 Thread.currentThread().interrupt();
-                return PlayerStore.Ownership.BUSY;
+                break;
             }
+            ownership = store.retryAcquire(uuid, name);
+            delay = Math.min(400, delay * 2);
         }
+        return ownership;
     }
 
     /** Keeps the outcome until {@link #handleJoin(Player)} picks it up. */
     private LoginOutcome outcome(UUID uuid, LoginStatus status, PlayerSnapshot snapshot, String name) {
+        if ((status == LoginStatus.READY || status == LoginStatus.FIRST_JOIN)
+                && !writers.reserve(uuid, store.currentLease(uuid))) {
+            owned.remove(uuid);
+            if (variableChests != null) variableChests.discardPending(uuid);
+            releaseQuietly(uuid);
+            return new LoginOutcome(LoginStatus.BUSY, null, name, System.currentTimeMillis());
+        }
         LoginOutcome outcome = new LoginOutcome(status, snapshot, name, System.currentTimeMillis());
         switch (status) {
             case READY, FIRST_JOIN, LOAD_ERROR_LOCAL, DATABASE_ERROR_LOCAL -> pendingLogins.put(uuid, outcome);
@@ -344,16 +352,8 @@ public final class SyncService {
         }
         var ticket = store.reserveWrite(uuid, release);
         if (ticket != null) {
-            try {
-                writers.execute(() -> writeNow(uuid, name, snapshot, ticket, reason));
-            } catch (RejectedExecutionException full) {
-                // An overloaded writer queue must never drop a final handover or run SQL on a tick thread.
-                try {
-                    localStore.queuePending(uuid, name, snapshot.dataVersion, ticket, Codec.encodeSnapshot(snapshot));
-                } catch (IOException | CodecException e) {
-                    plugin.getLogger().log(Level.SEVERE, "Could not park the inventory of " + name, e);
-                }
-            }
+            writers.submit(ticket.lease(), ticket.sequence(), ticket.release(),
+                    () -> writeNow(uuid, name, snapshot, ticket, reason));
         }
     }
 
@@ -367,6 +367,10 @@ public final class SyncService {
             return;
         }
         try {
+            if (parkAfterNanos != 0 && System.nanoTime() - parkAfterNanos >= 0) {
+                park(uuid, name, snapshot.dataVersion, ticket, payload);
+                return;
+            }
             PlayerStore.SaveResult result = store.save(uuid, name, payload, snapshot.dataVersion, ticket);
             if (result == PlayerStore.SaveResult.ALREADY_APPLIED) {
                 return;
@@ -381,11 +385,7 @@ public final class SyncService {
             }
         } catch (SQLException e) {
             plugin.getLogger().log(Level.SEVERE, "Could not save " + name + ", parking the write on disk", e);
-            try {
-                localStore.queuePending(uuid, name, snapshot.dataVersion, ticket, payload);
-            } catch (IOException io) {
-                plugin.getLogger().log(Level.SEVERE, "Could not park the write for " + name, io);
-            }
+            park(uuid, name, snapshot.dataVersion, ticket, payload);
             return;
         }
         try {
@@ -396,8 +396,17 @@ public final class SyncService {
         debug("Saved " + name + " (" + reason + ", " + payload.length + " bytes)");
     }
 
+    private void park(UUID uuid, String name, int dataVersion, PlayerStore.WriteTicket ticket, byte[] payload) {
+        try {
+            localStore.queuePending(uuid, name, dataVersion, ticket, payload);
+        } catch (IOException io) {
+            plugin.getLogger().log(Level.SEVERE, "Could not park the write for " + name, io);
+        }
+    }
+
     /** Synchronous save of every owned session. A scheduled task would not run during onDisable. */
     public void saveAllOnShutdown() {
+        parkAfterNanos = System.nanoTime() + TimeUnit.SECONDS.toNanos(8);
         int saved = 0;
         for (Player player : plugin.getServer().getOnlinePlayers()) {
             UUID uuid = player.getUniqueId();
@@ -413,7 +422,8 @@ public final class SyncService {
                 economy.decorate(snapshot, player);
                 var ticket = store.reserveWrite(uuid, true);
                 if (ticket != null) {
-                    writeNow(uuid, player.getName(), snapshot, ticket, "shutdown");
+                    String name = player.getName();
+                    writers.submit(ticket.lease(), ticket.sequence(), true, () -> writeNow(uuid, name, snapshot, ticket, "shutdown"));
                     saved++;
                 }
             } catch (CodecException e) {
@@ -422,14 +432,7 @@ public final class SyncService {
                 releaseQuietly(uuid);
             }
         }
-        writers.shutdown();
-        try {
-            if (!writers.awaitTermination(20, TimeUnit.SECONDS)) {
-                plugin.getLogger().warning("Some writes are still draining. Uncommitted inventories will be parked on disk.");
-            }
-        } catch (InterruptedException interrupted) {
-            Thread.currentThread().interrupt();
-        }
+        writers.close();
         if (saved > 0) {
             plugin.getLogger().info("Saved " + saved + " player(s) on shutdown.");
         }
@@ -456,7 +459,8 @@ public final class SyncService {
 
     /** Everyone this server holds a claim for right now: sessions in the world and logins in flight. */
     public Set<UUID> heldPlayers() {
-        Set<UUID> held = new HashSet<>(owned);
+        Set<UUID> held = writers.owners();
+        held.addAll(owned);
         held.addAll(pendingLogins.keySet());
         return held;
     }
@@ -495,12 +499,15 @@ public final class SyncService {
     public void releaseAsync(UUID uuid) {
         UUID lease = store.detach(uuid);
         if (lease != null) {
+            writers.abandon(lease);
             plugin.scheduler().runAsync(() -> releaseQuietly(uuid, lease));
         }
     }
 
     public void releaseQuietly(UUID uuid) {
-        releaseQuietly(uuid, store.detach(uuid));
+        UUID lease = store.detach(uuid);
+        if (lease != null) writers.abandon(lease);
+        releaseQuietly(uuid, lease);
     }
 
     private void releaseQuietly(UUID uuid, UUID lease) {

@@ -110,6 +110,7 @@ public final class Database {
                     ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4
                     """.formatted(playersTable()));
 
+            ensureColumn(connection, "recovery_hold", "TINYINT NOT NULL DEFAULT 0");
             ensureColumn(connection, "lease_id", "CHAR(36) NULL");
             ensureColumn(connection, "write_seq", "BIGINT NOT NULL DEFAULT 0");
 

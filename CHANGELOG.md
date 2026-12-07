@@ -1,5 +1,11 @@
 # Changelog
 
+## 1.2.2-spacecraft.3
+
+Reserve asynchronous write capacity at login. Coalesce autosaves for the same session and keep the final transfer save on the writer pool. Back off progressively while another backend finishes the handover.
+
+A damaged pending file with a recognizable owner places that account on a database-backed recovery hold. Other accounts can join either backend. The original file remains beside the queue with the suffix `.quarantined`. To resolve a hold, verify the UUID, compare the local copies with the stored inventory and choose the intended revision before using `/invsync unlock <player>`. A file without an identifiable owner or an unavailable database keeps recovery paused.
+
 ## 1.2.2-spacecraft.1
 
 Fence writes by session and capture order, preserve the quit flag on disk, and replay the queue before releasing old claims. Spread Folia inventory captures across ticks and drain final writes on shutdown. Add secondary-server first-join protection.

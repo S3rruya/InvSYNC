@@ -44,7 +44,8 @@ public final class PlayerStore {
         /** Ownership acquired, stored data may exist. */
         TAKEN,
         /** Another server still owns the data. */
-        BUSY
+        BUSY,
+        RECOVERY_HOLD
     }
 
     public record StoredPlayer(long revision, int dataVersion, byte[] payload) {
@@ -99,6 +100,7 @@ public final class PlayerStore {
         Claim claim = new Claim();
         long now = System.currentTimeMillis();
         try (Connection connection = database.connection()) {
+            if (claimExisting(connection, uuid, name, now, claim)) return Ownership.TAKEN;
             try (PreparedStatement insert = connection.prepareStatement(
                     "INSERT IGNORE INTO " + database.playersTable()
                             + " (uuid, name, revision, data_version, holder, held_since, last_seen, lease_id)"
@@ -115,24 +117,51 @@ public final class PlayerStore {
                 }
             }
 
-            // Free, or abandoned by a server that died holding it.
-            try (PreparedStatement update = connection.prepareStatement(
-                    "UPDATE " + database.playersTable()
-                            + " SET holder = ?, held_since = ?, name = ?, lease_id = ?, write_seq = 0"
-                            + " WHERE uuid = ? AND (holder IS NULL OR held_since < ?)")) {
-                update.setString(1, serverId);
-                update.setLong(2, now);
-                update.setString(3, name);
-                update.setString(4, claim.lease().toString());
-                update.setString(5, uuid.toString());
-                update.setLong(6, now - settings.ownershipStaleAfterMs);
-                if (update.executeUpdate() != 1) {
-                    return Ownership.BUSY;
+            try (PreparedStatement state = connection.prepareStatement("SELECT recovery_hold FROM " + database.playersTable() + " WHERE uuid=?")) {
+                state.setString(1, uuid.toString());
+                try (ResultSet row = state.executeQuery()) {
+                    return row.next() && row.getBoolean(1) ? Ownership.RECOVERY_HOLD : Ownership.BUSY;
                 }
-                claims.put(uuid, claim);
-                return Ownership.TAKEN;
             }
         }
+    }
+
+    public Ownership retryAcquire(UUID uuid, String name) throws SQLException {
+        try (Connection connection = database.connection()) {
+            return claimExisting(connection, uuid, name, System.currentTimeMillis(), new Claim())
+                    ? Ownership.TAKEN : Ownership.BUSY;
+        }
+    }
+
+    private boolean claimExisting(Connection connection, UUID uuid, String name, long now, Claim claim) throws SQLException {
+        try (PreparedStatement update = connection.prepareStatement(
+                "UPDATE " + database.playersTable()
+                        + " SET holder=?,held_since=?,name=?,lease_id=?,write_seq=0"
+                        + " WHERE uuid=? AND recovery_hold=0 AND (holder IS NULL OR held_since<?)")) {
+            update.setString(1, serverId);
+            update.setLong(2, now);
+            update.setString(3, name);
+            update.setString(4, claim.lease().toString());
+            update.setString(5, uuid.toString());
+            update.setLong(6, now - settings.ownershipStaleAfterMs);
+            if (update.executeUpdate() != 1) return false;
+            claims.put(uuid, claim);
+            return true;
+        }
+    }
+
+    public void holdForRecovery(UUID uuid) throws SQLException {
+        try (Connection connection = database.connection();
+             PreparedStatement q = connection.prepareStatement("INSERT INTO " + database.playersTable()
+                     + " (uuid,recovery_hold) VALUES (?,1) ON DUPLICATE KEY UPDATE recovery_hold=1")) {
+            q.setString(1, uuid.toString());
+            q.executeUpdate();
+        }
+    }
+
+    public UUID currentLease(UUID uuid) {
+        Claim claim = claims.get(uuid);
+        return claim == null ? null : claim.lease();
     }
 
     /** Ignores the current holder. Only for /invsync unlock and the takeover fallback. */
@@ -141,7 +170,7 @@ public final class PlayerStore {
         long now = System.currentTimeMillis();
         try (Connection connection = database.connection();
              PreparedStatement statement = connection.prepareStatement(
-                     "UPDATE " + database.playersTable() + " SET holder = ?, held_since = ?, lease_id = ?, write_seq = 0 WHERE uuid = ?")) {
+                     "UPDATE " + database.playersTable() + " SET holder = ?, held_since = ?, lease_id = ?, write_seq = 0 WHERE uuid = ? AND recovery_hold=0")) {
             statement.setString(1, serverId);
             statement.setLong(2, now);
             statement.setString(3, claim.lease().toString());
@@ -182,7 +211,7 @@ public final class PlayerStore {
         try (Connection connection = database.connection();
              PreparedStatement statement = connection.prepareStatement(
                      "UPDATE " + database.playersTable()
-                             + " SET holder = NULL, held_since = NULL WHERE uuid = ?")) {
+                             + " SET holder = NULL, held_since = NULL, recovery_hold=0 WHERE uuid = ?")) {
             statement.setString(1, uuid.toString());
             return statement.executeUpdate() == 1;
         }
@@ -236,7 +265,7 @@ public final class PlayerStore {
     public String holderOf(UUID uuid) throws SQLException {
         try (Connection connection = database.connection();
              PreparedStatement statement = connection.prepareStatement(
-                     "SELECT holder FROM " + database.playersTable() + " WHERE uuid = ?")) {
+                     "SELECT CASE WHEN recovery_hold=1 THEN 'inventory recovery' ELSE holder END AS holder FROM " + database.playersTable() + " WHERE uuid = ?")) {
             statement.setString(1, uuid.toString());
             try (ResultSet result = statement.executeQuery()) {
                 return result.next() ? result.getString("holder") : null;
@@ -418,13 +447,13 @@ public final class PlayerStore {
             try (PreparedStatement snapshots = connection.prepareStatement(
                     "DELETE s FROM " + database.snapshotsTable() + " s"
                             + " JOIN " + database.playersTable() + " p ON p.uuid = s.uuid"
-                            + " WHERE p.holder IS NULL AND p.last_seen > 0 AND p.last_seen < ?")) {
+                            + " WHERE p.recovery_hold=0 AND p.holder IS NULL AND p.last_seen > 0 AND p.last_seen < ?")) {
                 snapshots.setLong(1, cutoff);
                 snapshots.executeUpdate();
             }
             try (PreparedStatement players = connection.prepareStatement(
                     "DELETE FROM " + database.playersTable()
-                            + " WHERE holder IS NULL AND last_seen > 0 AND last_seen < ?")) {
+                            + " WHERE recovery_hold=0 AND holder IS NULL AND last_seen > 0 AND last_seen < ?")) {
                 players.setLong(1, cutoff);
                 return players.executeUpdate();
             }
