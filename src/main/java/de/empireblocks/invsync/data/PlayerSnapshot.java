@@ -51,6 +51,8 @@ public final class PlayerSnapshot {
     public byte[] armor;
     public byte[] offhand;
     public byte[] enderchest;
+    public byte[] variableEnderchest;
+    public int variableEnderRows;
     public byte[] potions;
 
     public int xpLevel;

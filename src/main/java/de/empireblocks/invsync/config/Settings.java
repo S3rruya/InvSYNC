@@ -50,6 +50,7 @@ public final class Settings {
     public final boolean syncArmor;
     public final boolean syncOffhand;
     public final boolean syncEnderchest;
+    public final boolean syncVariableEnderchest;
     public final boolean syncXp;
     public final boolean syncHealth;
     public final boolean syncHunger;
@@ -106,6 +107,7 @@ public final class Settings {
         this.syncArmor = c.getBoolean("sync.armor", true);
         this.syncOffhand = c.getBoolean("sync.offhand", true);
         this.syncEnderchest = c.getBoolean("sync.enderchest", true);
+        this.syncVariableEnderchest = c.getBoolean("sync.variable-enderchest", false);
         this.syncXp = c.getBoolean("sync.xp", true);
         this.syncHealth = c.getBoolean("sync.health", true);
         this.syncHunger = c.getBoolean("sync.hunger", true);

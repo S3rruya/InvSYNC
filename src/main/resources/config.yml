@@ -40,6 +40,9 @@ sync:
   armor: true
   offhand: true
   enderchest: true
+  # Network-aware VariableEnderChests can share all 54 slots in the fenced inventory transaction.
+  # Requires the native integration on every backend and includes all player sessions.
+  variable-enderchest: false
   xp: true
   health: true
   hunger: true

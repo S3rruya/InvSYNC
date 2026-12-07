@@ -68,8 +68,13 @@ public final class EmbeddedDatabase implements AutoCloseable {
 
     /** Settings pointing at this server, with an explicit server id. */
     public Settings settingsFor(String serverId) {
+        return settingsFor(serverId, false);
+    }
+
+    public Settings settingsFor(String serverId, boolean variableEnderChest) {
         MemoryConfiguration config = new MemoryConfiguration();
         config.set("server-id", serverId);
+        config.set("sync.variable-enderchest", variableEnderChest);
         config.set("database.host", "127.0.0.1");
         config.set("database.port", port);
         config.set("database.name", schema);

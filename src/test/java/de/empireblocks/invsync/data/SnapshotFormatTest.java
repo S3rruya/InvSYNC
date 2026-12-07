@@ -40,6 +40,22 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
  * read is a player who cannot log in, so the compatibility rules are pinned here.
  */
 class SnapshotFormatTest {
+    @Test
+    void preservesVirtualEnderChestAndLegacyPayloads() throws Exception {
+        PlayerSnapshot profile = new PlayerSnapshot();
+        byte[] legacy = Codec.encodeSnapshot(profile);
+        org.junit.jupiter.api.Assertions.assertEquals(3, java.nio.ByteBuffer.wrap(legacy).getInt(4));
+        org.junit.jupiter.api.Assertions.assertNull(Codec.decodeSnapshot(legacy).variableEnderchest);
+        profile.variableEnderRows = 6;
+        profile.variableEnderchest = "nbtbytes:fixture".getBytes(java.nio.charset.StandardCharsets.UTF_8);
+        byte[] encoded = Codec.encodeSnapshot(profile);
+        PlayerSnapshot read = Codec.decodeSnapshot(encoded);
+        org.junit.jupiter.api.Assertions.assertEquals(6, read.variableEnderRows);
+        org.junit.jupiter.api.Assertions.assertArrayEquals(profile.variableEnderchest, read.variableEnderchest);
+        profile.variableEnderRows = 7;
+        org.junit.jupiter.api.Assertions.assertThrows(CodecException.class, () -> Codec.decodeSnapshot(Codec.encodeSnapshot(profile)));
+    }
+
 
     private static final int SNAPSHOT_MAGIC = 0x494E5330;
 

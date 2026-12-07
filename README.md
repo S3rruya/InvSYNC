@@ -4,6 +4,8 @@
 
 Based on [LucasTHCR/InvSYNC 1.2.1](https://codeberg.org/LucasTHCR/InvSYNC). Each login gets a new database lease. Autosaves and final saves carry that lease and a capture sequence through disk recovery. A secondary arena can set `safety.seed-local-data: false` so the first inventory always comes from the main server. Use distinct server IDs and upgrade every backend sharing the database together. Back up the database and pending folders before upgrading. Unversioned pending files are retained as manual local backups.
 
+An optional network-aware build of VariableEnderChests can keep rank-sized ender chests in the same transaction as the player inventory. Enable `sync.variable-enderchest` only after installing a compatible bridge on every participating server and migrating its native rows and case-sensitive player names to the shared database. The stock VariableEnderChests JAR does not implement this bridge. The default remains disabled for installations using the vanilla ender chest.
+
 On Windows, `python scripts/windows-lab.py "<MariaDB bin directory>" mvn.cmd clean verify` exercises the real database in a disposable local instance.
   <img src="assets/logo.png" alt="InvSYNC" width="128" height="128">
 

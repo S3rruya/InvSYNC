@@ -57,7 +57,7 @@ public final class Codec {
      * 2 added the status block (absorption, exhaustion, air, fire, fall distance).
      * 3 added the balance block.
      */
-    private static final int SNAPSHOT_FORMAT = 3;
+    private static final int SNAPSHOT_FORMAT = 4;
 
     private Codec() {
     }
@@ -200,7 +200,7 @@ public final class Codec {
         ByteArrayOutputStream buffer = new ByteArrayOutputStream();
         try (DataOutputStream out = new DataOutputStream(buffer)) {
             out.writeInt(SNAPSHOT_MAGIC);
-            out.writeInt(SNAPSHOT_FORMAT);
+            out.writeInt(snapshot.variableEnderchest == null ? 3 : SNAPSHOT_FORMAT);
             out.writeInt(snapshot.dataVersion);
             out.writeLong(snapshot.capturedAt);
             writeBlock(out, snapshot.inventory);
@@ -228,6 +228,10 @@ public final class Codec {
             if (snapshot.hasBalance) {
                 out.writeUTF(snapshot.balance.toPlainString());
                 out.writeUTF(snapshot.balanceCurrency == null ? "" : snapshot.balanceCurrency);
+            }
+            if (snapshot.variableEnderchest != null) {
+                out.writeByte(snapshot.variableEnderRows);
+                writeBlock(out, snapshot.variableEnderchest);
             }
         } catch (IOException e) {
             throw new CodecException("Could not encode snapshot", e);
@@ -282,6 +286,13 @@ public final class Codec {
                 snapshot.hasBalance = true;
                 String currency = in.readUTF();
                 snapshot.balanceCurrency = currency.isEmpty() ? null : currency;
+            }
+            if (format >= 4) {
+                snapshot.variableEnderRows = in.readUnsignedByte();
+                snapshot.variableEnderchest = readBlock(in);
+                if (snapshot.variableEnderRows < 1 || snapshot.variableEnderRows > 6 || snapshot.variableEnderchest == null) {
+                    throw new CodecException("Invalid virtual ender chest");
+                }
             }
             return snapshot;
         } catch (CodecException e) {

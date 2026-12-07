@@ -81,6 +81,7 @@ public final class SyncService {
     private final PlayerStore store;
     private final LocalStore localStore;
     private final EconomyService economy;
+    private final VariableEnderChestsBridge variableChests;
     private final ThreadPoolExecutor writers = new ThreadPoolExecutor(2, 2, 0, TimeUnit.SECONDS,
             new ArrayBlockingQueue<>(512), Thread.ofPlatform().daemon().name("InvSYNC-writer-", 1).factory());
 
@@ -93,6 +94,7 @@ public final class SyncService {
         this.store = store;
         this.localStore = localStore;
         this.economy = economy;
+        this.variableChests = plugin.settings().syncVariableEnderchest ? new VariableEnderChestsBridge() : null;
     }
 
     private Settings settings() {
@@ -128,6 +130,15 @@ public final class SyncService {
             }
         }
 
+        if (variableChests != null) {
+            try {
+                variableChests.preload(uuid, name);
+            } catch (CodecException e) {
+                plugin.getLogger().log(Level.SEVERE, "Could not read the virtual ender chest of " + name, e);
+                releaseQuietly(uuid);
+                return outcome(uuid, LoginStatus.LOAD_ERROR_DENY, null, name);
+            }
+        }
         if (ownership == PlayerStore.Ownership.TAKEN_FIRST_JOIN) {
             return firstJoin(uuid, name);
         }
@@ -215,7 +226,17 @@ public final class SyncService {
         UUID uuid = player.getUniqueId();
         LoginOutcome outcome = pendingLogins.remove(uuid);
 
-        if (!player.hasPermission("invsync.sync") || player.hasPermission("invsync.bypass")) {
+        if (variableChests != null && outcome != null) {
+            try {
+                variableChests.attach(player);
+            } catch (CodecException e) {
+                plugin.getLogger().log(Level.SEVERE, "Could not attach the virtual ender chest of " + player.getName(), e);
+                markUnsynchronised(uuid);
+                plugin.scheduler().runAtEntity(player, () -> player.kick(plugin.messages().plain("kick-load-error")));
+                return;
+            }
+        }
+        if (variableChests == null && (!player.hasPermission("invsync.sync") || player.hasPermission("invsync.bypass"))) {
             markUnsynchronised(uuid);
             releaseAsync(uuid);
             debug(player.getName() + " is excluded from synchronisation");
@@ -287,7 +308,17 @@ public final class SyncService {
         if (!owned.remove(uuid)) {
             return;
         }
-        captureAndSave(player, true, "quit");
+        try {
+            captureAndSave(player, true, "quit");
+        } finally {
+            if (variableChests != null) variableChests.detach(player);
+        }
+    }
+
+    private PlayerSnapshot capture(Player player) throws CodecException {
+        PlayerSnapshot snapshot = PlayerSnapshot.capture(player, settings());
+        if (variableChests != null) variableChests.capture(player, snapshot);
+        return snapshot;
     }
 
     /** Reads on the main thread, writes on a worker thread. */
@@ -296,7 +327,7 @@ public final class SyncService {
         String name = player.getName();
         PlayerSnapshot snapshot;
         try {
-            snapshot = PlayerSnapshot.capture(player, settings());
+            snapshot = capture(player);
             economy.decorate(snapshot, player);
         } catch (CodecException e) {
             // Holding ownership here would lock the player out of the network.
@@ -378,7 +409,7 @@ public final class SyncService {
                 continue;
             }
             try {
-                PlayerSnapshot snapshot = PlayerSnapshot.capture(player, settings());
+                PlayerSnapshot snapshot = capture(player);
                 economy.decorate(snapshot, player);
                 var ticket = store.reserveWrite(uuid, true);
                 if (ticket != null) {
@@ -436,6 +467,7 @@ public final class SyncService {
      * at once instead of locking them out of the network until the login expires.
      */
     public void abandonLogin(UUID uuid) {
+        if (variableChests != null) variableChests.discardPending(uuid);
         LoginOutcome outcome = pendingLogins.remove(uuid);
         if (outcome == null) {
             return;
@@ -481,7 +513,7 @@ public final class SyncService {
 
     private void writeLocalBackup(Player player, String reason) {
         try {
-            byte[] payload = Codec.encodeSnapshot(PlayerSnapshot.capture(player, settings()));
+            byte[] payload = Codec.encodeSnapshot(capture(player));
             UUID uuid = player.getUniqueId();
             plugin.scheduler().runAsync(() -> {
                 try {

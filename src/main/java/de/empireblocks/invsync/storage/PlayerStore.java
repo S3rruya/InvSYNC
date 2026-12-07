@@ -281,6 +281,14 @@ public final class PlayerStore {
 
     public SaveResult save(UUID uuid, String name, byte[] payload, int dataVersion, WriteTicket ticket)
             throws SQLException {
+        de.empireblocks.invsync.data.PlayerSnapshot nativeChest = null;
+        if (settings.syncVariableEnderchest) {
+            try {
+                nativeChest = de.empireblocks.invsync.data.Codec.decodeSnapshot(payload);
+            } catch (de.empireblocks.invsync.data.CodecException e) {
+                throw new SQLException("Cannot read the virtual ender chest in the pending save", e);
+            }
+        }
         try (Connection connection = database.connection();
              PreparedStatement statement = connection.prepareStatement(
                      "UPDATE " + database.playersTable()
@@ -304,7 +312,29 @@ public final class PlayerStore {
             statement.setString(9, serverId);
             statement.setString(10, ticket.lease().toString());
             statement.setLong(11, ticket.sequence());
-            if (statement.executeUpdate() == 1) {
+            if (nativeChest != null && nativeChest.variableEnderchest != null) {
+                connection.setAutoCommit(false);
+                try {
+                    if (statement.executeUpdate() == 1) {
+                        try (PreparedStatement mirror = connection.prepareStatement(
+                                "INSERT INTO enderchests (UUID, `ROWS`, CONTENTS) VALUES (?,?,?) "
+                                        + "ON DUPLICATE KEY UPDATE `ROWS`=VALUES(`ROWS`), CONTENTS=VALUES(CONTENTS)")) {
+                            mirror.setString(1, uuid.toString());
+                            mirror.setInt(2, nativeChest.variableEnderRows);
+                            mirror.setString(3, new String(nativeChest.variableEnderchest, java.nio.charset.StandardCharsets.UTF_8));
+                            mirror.executeUpdate();
+                        }
+                        connection.commit();
+                        return SaveResult.APPLIED;
+                    }
+                    connection.rollback();
+                } catch (SQLException e) {
+                    connection.rollback();
+                    throw e;
+                } finally {
+                    connection.setAutoCommit(true);
+                }
+            } else if (statement.executeUpdate() == 1) {
                 return SaveResult.APPLIED;
             }
             // A committed update can lose its acknowledgement before the file was removed.
