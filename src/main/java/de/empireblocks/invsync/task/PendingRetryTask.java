@@ -18,13 +18,14 @@
 
 package de.empireblocks.invsync.task;
 
-import de.empireblocks.invsync.InvSync;
 import de.empireblocks.invsync.storage.LocalStore;
 import de.empireblocks.invsync.storage.PlayerStore;
 
 import java.io.IOException;
 import java.sql.SQLException;
-import java.util.List;
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.util.logging.Logger;
 import java.util.logging.Level;
 
 /**
@@ -34,54 +35,43 @@ import java.util.logging.Level;
  */
 public final class PendingRetryTask implements Runnable {
 
-    private final InvSync plugin;
+    private final Logger logger;
     private final PlayerStore store;
     private final LocalStore localStore;
 
-    public PendingRetryTask(InvSync plugin, PlayerStore store, LocalStore localStore) {
-        this.plugin = plugin;
+    public PendingRetryTask(Logger logger, PlayerStore store, LocalStore localStore) {
+        this.logger = logger;
         this.store = store;
         this.localStore = localStore;
     }
 
     @Override
     public void run() {
-        List<LocalStore.Pending> pending = localStore.listPending();
-        if (pending.isEmpty()) {
-            return;
-        }
-        plugin.getLogger().info("Retrying " + pending.size() + " parked save(s)...");
-
-        for (LocalStore.Pending entry : pending) {
-            try {
-                boolean written = store.save(entry.uuid(), entry.name(), entry.payload(), entry.dataVersion(), true);
-                if (written) {
-                    store.addSnapshot(entry.uuid(), entry.payload(), "recovered");
-                    localStore.removePending(entry);
-                    plugin.getLogger().info("Recovered the parked save of "
-                            + (entry.name() == null ? entry.uuid() : entry.name()) + ".");
-                    continue;
-                }
-                // Ownership moved on while the database was away, so the session is outdated.
-                archive(entry);
-            } catch (SQLException e) {
-                plugin.getLogger().log(Level.WARNING,
-                        "Database still unreachable, keeping " + pending.size() + " parked save(s)", e);
-                return;
-            }
+        try {
+            replay();
+        } catch (IOException | SQLException e) {
+            logger.log(Level.WARNING, "Recovery paused. Unprocessed saves remain on disk.", e);
         }
     }
 
-    private void archive(LocalStore.Pending entry) {
-        try {
-            localStore.writeBackup(entry.uuid(), entry.payload(), "superseded");
-            localStore.removePending(entry);
-            plugin.getLogger().warning("The parked save of "
-                    + (entry.name() == null ? entry.uuid() : entry.name())
-                    + " is outdated, another server owns that data now. "
-                    + "A copy was kept under plugins/InvSYNC/backups/.");
-        } catch (IOException e) {
-            plugin.getLogger().log(Level.SEVERE, "Could not archive a parked save", e);
+    public synchronized void replay() throws IOException, SQLException {
+        try (var files = localStore.pendingFiles()) {
+            for (Path path : files) {
+                LocalStore.Pending entry = localStore.readPending(path);
+                if (entry.ticket() == null) {
+                    // Older releases did not record session identity or why the inventory was saved.
+                    localStore.writeBackup(entry.uuid(), entry.payload(), "legacy");
+                    logger.warning("Unversioned parked save preserved for manual restore: " + entry.uuid());
+                } else {
+                    var result = store.save(entry.uuid(), entry.name(), entry.payload(), entry.dataVersion(), entry.ticket());
+                    if (result == PlayerStore.SaveResult.SUPERSEDED) {
+                        localStore.writeBackup(entry.uuid(), entry.payload(), "superseded");
+                    } else if (result == PlayerStore.SaveResult.APPLIED) {
+                        store.addSnapshot(entry.uuid(), entry.payload(), "recovered");
+                    }
+                }
+                Files.delete(path);
+            }
         }
     }
 }

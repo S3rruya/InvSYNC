@@ -94,6 +94,8 @@ ownership:
 #  written. The defaults never destroy data.
 # ---------------------------------------------------------
 safety:
+  # Disable on secondary arenas; the first inventory must originate on the primary server.
+  seed-local-data: true
   # Stored data exists but cannot be decoded (corrupt row,
   # unknown item format).
   #   deny  - refuse the login, keep the stored data intact
@@ -209,6 +211,7 @@ misc:
 #  & colour codes. Set a message to '' to disable it.
 # ---------------------------------------------------------
 messages:
+  kick-first-server: '&eJoin the main server first to initialise your inventory.'
   prefix: "&8[&bInvSYNC&8] &r"
   sync-complete: "&aYour data has been synchronised."
   load-error: "&cYour data could not be loaded. Your local inventory was kept and nothing was saved."

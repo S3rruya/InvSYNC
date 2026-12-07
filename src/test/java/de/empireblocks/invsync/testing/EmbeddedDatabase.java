@@ -40,8 +40,24 @@ public final class EmbeddedDatabase implements AutoCloseable {
 
     private final DB server;
     private final int port;
+    private final String schema;
+    private final String password;
 
     public EmbeddedDatabase() throws Exception {
+        String externalPort = System.getenv("INVSYNC_LAB_PORT");
+        if (externalPort != null) {
+            // The lab runner creates a private database and a schema-scoped account on loopback.
+            this.port = Integer.parseInt(externalPort);
+            this.schema = System.getenv("INVSYNC_LAB_SCHEMA");
+            this.password = System.getenv("INVSYNC_LAB_PASSWORD");
+            if (schema == null || !schema.matches("invsync_lab_[a-z0-9]{8,16}") || password == null) {
+                throw new IllegalStateException("Missing disposable lab database");
+            }
+            this.server = null;
+            return;
+        }
+        this.schema = SCHEMA;
+        this.password = "";
         DBConfigurationBuilder builder = DBConfigurationBuilder.newBuilder();
         builder.setPort(0); // pick a free port
         this.server = DB.newEmbeddedDB(builder.build());
@@ -56,9 +72,9 @@ public final class EmbeddedDatabase implements AutoCloseable {
         config.set("server-id", serverId);
         config.set("database.host", "127.0.0.1");
         config.set("database.port", port);
-        config.set("database.name", SCHEMA);
-        config.set("database.user", "root");
-        config.set("database.password", "");
+        config.set("database.name", schema);
+        config.set("database.user", server == null ? schema : "root");
+        config.set("database.password", password);
         config.set("database.pool-size", 4);
         config.set("ownership.wait-ms", 200);
         config.set("ownership.stale-after-ms", 2000);
@@ -94,6 +110,8 @@ public final class EmbeddedDatabase implements AutoCloseable {
 
     @Override
     public void close() throws Exception {
-        server.stop();
+        if (server != null) {
+            server.stop();
+        }
     }
 }

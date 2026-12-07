@@ -1,5 +1,9 @@
 # Changelog
 
+## 1.2.2-spacecraft.1
+
+Fence writes by session and capture order, preserve the quit flag on disk, and replay the queue before releasing old claims. Spread Folia inventory captures across ticks and drain final writes on shutdown. Add secondary-server first-join protection.
+
 ## 1.2.1-RELEASE
 
 ### Fixed

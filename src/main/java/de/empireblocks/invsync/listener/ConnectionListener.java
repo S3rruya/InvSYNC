@@ -67,6 +67,7 @@ public final class ConnectionListener implements Listener {
     /** The kick message for an outcome, or null when the login may continue. */
     static Component refusal(InvSync plugin, SyncService.LoginOutcome outcome) {
         return switch (outcome.status()) {
+            case INITIAL_DATA_REQUIRED -> plugin.messages().plain("kick-first-server");
             case BUSY -> plugin.messages().plain("kick-locked");
             case LOAD_ERROR_DENY -> plugin.messages().plain("kick-load-error");
             case NEWER_DATA -> plugin.messages().plain("kick-newer-data");

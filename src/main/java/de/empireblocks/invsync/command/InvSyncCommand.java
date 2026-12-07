@@ -140,8 +140,12 @@ public final class InvSyncCommand implements CommandExecutor, TabCompleter {
             sender.sendMessage(plugin.messages().text("&e" + target.getName() + " is not being synchronised."));
             return;
         }
-        sync.captureAndSave(target, false, "manual");
-        sender.sendMessage(plugin.messages().text("&aSaved &f" + target.getName() + "&a."));
+        plugin.scheduler().runAtEntity(target, () -> {
+            if (target.isOnline() && sync.isSynchronised(target.getUniqueId())) {
+                sync.captureAndSave(target, false, "manual");
+            }
+        });
+        sender.sendMessage(plugin.messages().text("&aQueued a save for &f" + target.getName() + "&a."));
     }
 
     // --------------------------------------------------------------- unlock

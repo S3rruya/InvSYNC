@@ -60,6 +60,7 @@ public final class Settings {
     public final long ownershipWaitMs;
     public final long ownershipStaleAfterMs;
     public final OnTimeout onTimeout;
+    public final boolean seedLocalData;
 
     public final OnLoadError onLoadError;
     public final OnDatabaseError onDatabaseError;
@@ -116,6 +117,7 @@ public final class Settings {
         long stale = c.getLong("ownership.stale-after-ms", 60000L);
         // A stale timeout below the wait window lets two servers own the same player.
         this.ownershipStaleAfterMs = Math.max(this.ownershipWaitMs * 2L + 1000L, stale);
+        this.seedLocalData = c.getBoolean("safety.seed-local-data", true);
         this.onTimeout = enumOf(OnTimeout.class, c.getString("ownership.on-timeout"), OnTimeout.DENY);
 
         this.onLoadError = enumOf(OnLoadError.class, c.getString("safety.on-load-error"), OnLoadError.DENY);

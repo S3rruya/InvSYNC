@@ -21,6 +21,10 @@ package de.empireblocks.invsync.storage;
 import java.io.DataInputStream;
 import java.io.DataOutputStream;
 import java.io.File;
+import java.io.BufferedOutputStream;
+import java.io.FileOutputStream;
+import java.nio.file.DirectoryStream;
+import java.nio.file.StandardOpenOption;
 import java.io.IOException;
 import java.nio.file.Files;
 import java.nio.file.Path;
@@ -41,10 +45,12 @@ import java.util.UUID;
  */
 public final class LocalStore {
 
-    private static final int PENDING_MAGIC = 0x494E5350;
+    private static final int LEGACY_MAGIC = 0x494E5350;
+    private static final int PENDING_MAGIC = 0x494E5332;
+    private static final int MAX_PAYLOAD = 0xFFFFFF; // MySQL MEDIUMBLOB
     private static final int LOCAL_BACKUPS_KEPT = 10;
 
-    public record Pending(Path file, UUID uuid, String name, int dataVersion, byte[] payload) {
+    public record Pending(Path file, UUID uuid, String name, int dataVersion, PlayerStore.WriteTicket ticket, byte[] payload) {
     }
 
     private final Path pendingDir;
@@ -59,54 +65,66 @@ public final class LocalStore {
 
     // -------------------------------------------------------------- pending
 
-    public void queuePending(UUID uuid, String name, int dataVersion, byte[] payload) throws IOException {
-        Path target = pendingDir.resolve(uuid + "-" + System.currentTimeMillis() + ".pending");
-        Path temporary = Path.of(target + ".tmp");
-        try (DataOutputStream out = new DataOutputStream(Files.newOutputStream(temporary))) {
-            out.writeInt(PENDING_MAGIC);
-            out.writeUTF(uuid.toString());
-            out.writeUTF(name == null ? "" : name);
-            out.writeInt(dataVersion);
-            out.writeInt(payload.length);
-            out.write(payload);
+    public void queuePending(UUID uuid, String name, int dataVersion, PlayerStore.WriteTicket ticket, byte[] payload)
+            throws IOException {
+        if (payload.length > MAX_PAYLOAD) {
+            throw new IOException("Inventory exceeds maximum SQL payload");
         }
-        // Rename after a complete write: a half written file must never be replayed.
-        Files.move(temporary, target, StandardCopyOption.ATOMIC_MOVE);
-    }
-
-    public List<Pending> listPending() {
-        List<Pending> entries = new ArrayList<>();
-        File[] files = pendingDir.toFile().listFiles((dir, name) -> name.endsWith(".pending"));
-        if (files == null) {
-            return entries;
-        }
-        Arrays.sort(files, Comparator.comparing(File::getName));
-        for (File file : files) {
-            try (DataInputStream in = new DataInputStream(Files.newInputStream(file.toPath()))) {
-                if (in.readInt() != PENDING_MAGIC) {
-                    continue;
-                }
-                UUID uuid = UUID.fromString(in.readUTF());
-                String name = in.readUTF();
-                int dataVersion = in.readInt();
-                int length = in.readInt();
-                byte[] payload = in.readNBytes(length);
-                if (payload.length != length) {
-                    continue;
-                }
-                entries.add(new Pending(file.toPath(), uuid, name.isEmpty() ? null : name, dataVersion, payload));
-            } catch (IOException | RuntimeException ignored) {
-                // Unreadable entry, leave the file in place for inspection.
-            }
-        }
-        return entries;
-    }
-
-    public void removePending(Pending pending) {
+        Path temporary = Files.createTempFile(pendingDir, uuid + "-", ".tmp");
+        Path target = temporary.resolveSibling(temporary.getFileName().toString().replace(".tmp", ".pending"));
         try {
-            Files.deleteIfExists(pending.file());
-        } catch (IOException ignored) {
-            // Retried next round, a duplicate write is harmless.
+            try (FileOutputStream file = new FileOutputStream(temporary.toFile());
+                 DataOutputStream out = new DataOutputStream(new BufferedOutputStream(file))) {
+                out.writeInt(PENDING_MAGIC);
+                out.writeUTF(uuid.toString());
+                out.writeUTF(name == null ? "" : name);
+                out.writeInt(dataVersion);
+                out.writeLong(ticket.lease().getMostSignificantBits());
+                out.writeLong(ticket.lease().getLeastSignificantBits());
+                out.writeLong(ticket.sequence());
+                out.writeBoolean(ticket.release());
+                out.writeInt(payload.length);
+                out.write(payload);
+                out.flush();
+                file.getFD().sync();
+            }
+            Files.move(temporary, target, StandardCopyOption.ATOMIC_MOVE);
+        } finally {
+            Files.deleteIfExists(temporary);
+        }
+    }
+
+    /** Only the current file's payload is resident during recovery. */
+    public DirectoryStream<Path> pendingFiles() throws IOException {
+        return Files.newDirectoryStream(pendingDir, "*.pending");
+    }
+
+    public Pending readPending(Path file) throws IOException {
+        try (DataInputStream in = new DataInputStream(Files.newInputStream(file))) {
+            int magic = in.readInt();
+            if (magic != PENDING_MAGIC && magic != LEGACY_MAGIC) {
+                throw new IOException("Unknown pending format in " + file.getFileName());
+            }
+            UUID uuid = UUID.fromString(in.readUTF());
+            String name = in.readUTF();
+            int dataVersion = in.readInt();
+            PlayerStore.WriteTicket ticket = null;
+            if (magic == PENDING_MAGIC) {
+                UUID lease = new UUID(in.readLong(), in.readLong());
+                ticket = new PlayerStore.WriteTicket(lease, in.readLong(), in.readBoolean());
+            }
+            int size = in.readInt();
+            if (size < 0 || size > MAX_PAYLOAD || size > Files.size(file)) {
+                throw new IOException("Invalid pending payload size");
+            }
+            byte[] payload = new byte[size];
+            in.readFully(payload);
+            if (in.read() != -1) {
+                throw new IOException("Trailing data in pending inventory");
+            }
+            return new Pending(file, uuid, name.isEmpty() ? null : name, dataVersion, ticket, payload);
+        } catch (IllegalArgumentException e) {
+            throw new IOException("Invalid pending record in " + file.getFileName(), e);
         }
     }
 
@@ -135,8 +153,16 @@ public final class LocalStore {
     // -------------------------------------------------------------- backups
 
     public void writeBackup(UUID uuid, byte[] payload, String reason) throws IOException {
-        Path target = backupDir.resolve(uuid + "-" + System.currentTimeMillis() + "-" + reason + ".snapshot");
-        Files.write(target, payload);
+        long id = System.currentTimeMillis();
+        for (;;) {
+            Path target = backupDir.resolve(uuid + "-" + id + "-" + reason + ".snapshot");
+            try {
+                Files.write(target, payload, StandardOpenOption.CREATE_NEW);
+                break;
+            } catch (java.nio.file.FileAlreadyExistsException collision) {
+                id++;
+            }
+        }
         prune(uuid);
     }
 
@@ -164,7 +190,7 @@ public final class LocalStore {
      * exists, so they never rotate out. Only the routine copies are pruned.
      */
     private static boolean isKeptForever(String name) {
-        return name.endsWith("-refused.snapshot")
+        return name.endsWith("-legacy.snapshot") || name.endsWith("-refused.snapshot")
                 || name.endsWith("-unreadable.snapshot")
                 || name.endsWith("-superseded.snapshot");
     }

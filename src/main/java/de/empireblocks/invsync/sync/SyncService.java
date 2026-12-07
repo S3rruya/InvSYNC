@@ -37,6 +37,10 @@ import java.util.Map;
 import java.util.Set;
 import java.util.UUID;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.ArrayBlockingQueue;
+import java.util.concurrent.ThreadPoolExecutor;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.RejectedExecutionException;
 import java.util.logging.Level;
 
 /**
@@ -63,7 +67,8 @@ public final class SyncService {
         /** Database unreachable, configured to refuse the login. */
         DATABASE_ERROR_DENY,
         /** Database unreachable, configured to let the player in unsynchronised. */
-        DATABASE_ERROR_LOCAL
+        DATABASE_ERROR_LOCAL,
+        INITIAL_DATA_REQUIRED
     }
 
     public record LoginOutcome(LoginStatus status, PlayerSnapshot snapshot, String name, long createdAt) {
@@ -76,6 +81,8 @@ public final class SyncService {
     private final PlayerStore store;
     private final LocalStore localStore;
     private final EconomyService economy;
+    private final ThreadPoolExecutor writers = new ThreadPoolExecutor(2, 2, 0, TimeUnit.SECONDS,
+            new ArrayBlockingQueue<>(512), Thread.ofPlatform().daemon().name("InvSYNC-writer-", 1).factory());
 
     private final Map<UUID, LoginOutcome> pendingLogins = new ConcurrentHashMap<>();
     private final Set<UUID> owned = ConcurrentHashMap.newKeySet();
@@ -122,8 +129,7 @@ public final class SyncService {
         }
 
         if (ownership == PlayerStore.Ownership.TAKEN_FIRST_JOIN) {
-            owned.add(uuid);
-            return outcome(uuid, LoginStatus.FIRST_JOIN, null, name);
+            return firstJoin(uuid, name);
         }
 
         PlayerStore.StoredPlayer stored;
@@ -138,8 +144,7 @@ public final class SyncService {
         }
 
         if (stored == null || !stored.hasData()) {
-            owned.add(uuid);
-            return outcome(uuid, LoginStatus.FIRST_JOIN, null, name);
+            return firstJoin(uuid, name);
         }
 
         int serverDataVersion = PlayerSnapshot.currentDataVersion();
@@ -169,6 +174,15 @@ public final class SyncService {
         }
     }
 
+    private LoginOutcome firstJoin(UUID uuid, String name) {
+        if (!settings().seedLocalData) {
+            releaseQuietly(uuid);
+            return outcome(uuid, LoginStatus.INITIAL_DATA_REQUIRED, null, name);
+        }
+        owned.add(uuid);
+        return outcome(uuid, LoginStatus.FIRST_JOIN, null, name);
+    }
+
     private PlayerStore.Ownership waitForOwnership(UUID uuid, String name, Settings settings) throws SQLException {
         long deadline = System.currentTimeMillis() + settings.ownershipWaitMs;
         while (true) {
@@ -190,7 +204,7 @@ public final class SyncService {
         LoginOutcome outcome = new LoginOutcome(status, snapshot, name, System.currentTimeMillis());
         switch (status) {
             case READY, FIRST_JOIN, LOAD_ERROR_LOCAL, DATABASE_ERROR_LOCAL -> pendingLogins.put(uuid, outcome);
-            default -> pendingLogins.remove(uuid);
+            default -> { /* A refused attempt has no claim on another connection's handover. */ }
         }
         return outcome;
     }
@@ -297,15 +311,23 @@ public final class SyncService {
         if (release) {
             owned.remove(uuid);
         }
-        writeAsync(uuid, name, snapshot, release, reason);
-    }
-
-    private void writeAsync(UUID uuid, String name, PlayerSnapshot snapshot, boolean release, String reason) {
-        plugin.scheduler().runAsync(() -> writeNow(uuid, name, snapshot, release, reason));
+        var ticket = store.reserveWrite(uuid, release);
+        if (ticket != null) {
+            try {
+                writers.execute(() -> writeNow(uuid, name, snapshot, ticket, reason));
+            } catch (RejectedExecutionException full) {
+                // An overloaded writer queue must never drop a final handover or run SQL on a tick thread.
+                try {
+                    localStore.queuePending(uuid, name, snapshot.dataVersion, ticket, Codec.encodeSnapshot(snapshot));
+                } catch (IOException | CodecException e) {
+                    plugin.getLogger().log(Level.SEVERE, "Could not park the inventory of " + name, e);
+                }
+            }
+        }
     }
 
     /** Blocking write. Used by the async path and by the shutdown path. */
-    public void writeNow(UUID uuid, String name, PlayerSnapshot snapshot, boolean release, String reason) {
+    private void writeNow(UUID uuid, String name, PlayerSnapshot snapshot, PlayerStore.WriteTicket ticket, String reason) {
         byte[] payload;
         try {
             payload = Codec.encodeSnapshot(snapshot);
@@ -314,7 +336,11 @@ public final class SyncService {
             return;
         }
         try {
-            if (!store.save(uuid, name, payload, snapshot.dataVersion, release)) {
+            PlayerStore.SaveResult result = store.save(uuid, name, payload, snapshot.dataVersion, ticket);
+            if (result == PlayerStore.SaveResult.ALREADY_APPLIED) {
+                return;
+            }
+            if (result == PlayerStore.SaveResult.SUPERSEDED) {
                 // Another server owns the row and its data is newer than ours.
                 plugin.getLogger().severe("Ownership of " + name
                         + " was lost before the save completed, skipping to avoid overwriting newer data."
@@ -322,18 +348,21 @@ public final class SyncService {
                 keepForensicCopy(uuid, payload, "refused");
                 return;
             }
-            store.addSnapshot(uuid, payload, reason);
-            debug("Saved " + name + " (" + reason + ", " + payload.length + " bytes)");
         } catch (SQLException e) {
             plugin.getLogger().log(Level.SEVERE, "Could not save " + name + ", parking the write on disk", e);
             try {
-                localStore.queuePending(uuid, name, snapshot.dataVersion, payload);
+                localStore.queuePending(uuid, name, snapshot.dataVersion, ticket, payload);
             } catch (IOException io) {
                 plugin.getLogger().log(Level.SEVERE, "Could not park the write for " + name, io);
             }
-            // Ownership stays held until the write lands, so no other server
-            // serves the outdated revision.
+            return;
         }
+        try {
+            store.addSnapshot(uuid, payload, reason);
+        } catch (SQLException e) {
+            plugin.getLogger().log(Level.WARNING, "Inventory committed, but could not retain a history copy for " + name, e);
+        }
+        debug("Saved " + name + " (" + reason + ", " + payload.length + " bytes)");
     }
 
     /** Synchronous save of every owned session. A scheduled task would not run during onDisable. */
@@ -344,16 +373,31 @@ public final class SyncService {
             if (!owned.remove(uuid)) {
                 continue;
             }
+            if (plugin.scheduler().isFolia() && !org.bukkit.Bukkit.isOwnedByCurrentRegion(player)) {
+                plugin.getLogger().warning("Session " + uuid + " is still live during disable. Retaining its last committed inventory.");
+                continue;
+            }
             try {
                 PlayerSnapshot snapshot = PlayerSnapshot.capture(player, settings());
                 economy.decorate(snapshot, player);
-                writeNow(uuid, player.getName(), snapshot, true, "shutdown");
-                saved++;
+                var ticket = store.reserveWrite(uuid, true);
+                if (ticket != null) {
+                    writeNow(uuid, player.getName(), snapshot, ticket, "shutdown");
+                    saved++;
+                }
             } catch (CodecException e) {
                 plugin.getLogger().log(Level.SEVERE, "Could not read the inventory of " + player.getName()
                         + " during shutdown, their previous data stays in place", e);
                 releaseQuietly(uuid);
             }
+        }
+        writers.shutdown();
+        try {
+            if (!writers.awaitTermination(20, TimeUnit.SECONDS)) {
+                plugin.getLogger().warning("Some writes are still draining. Uncommitted inventories will be parked on disk.");
+            }
+        } catch (InterruptedException interrupted) {
+            Thread.currentThread().interrupt();
         }
         if (saved > 0) {
             plugin.getLogger().info("Saved " + saved + " player(s) on shutdown.");
@@ -417,12 +461,19 @@ public final class SyncService {
     }
 
     public void releaseAsync(UUID uuid) {
-        plugin.scheduler().runAsync(() -> releaseQuietly(uuid));
+        UUID lease = store.detach(uuid);
+        if (lease != null) {
+            plugin.scheduler().runAsync(() -> releaseQuietly(uuid, lease));
+        }
     }
 
     public void releaseQuietly(UUID uuid) {
+        releaseQuietly(uuid, store.detach(uuid));
+    }
+
+    private void releaseQuietly(UUID uuid, UUID lease) {
         try {
-            store.release(uuid);
+            store.release(uuid, lease);
         } catch (SQLException e) {
             plugin.getLogger().log(Level.WARNING, "Could not release ownership of " + uuid, e);
         }

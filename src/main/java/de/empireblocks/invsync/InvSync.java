@@ -55,6 +55,8 @@ public final class InvSync extends JavaPlugin {
     private EconomyService economy;
     private SyncService sync;
     private SchedulerAdapter scheduler;
+    private PendingRetryTask recovery;
+    private volatile boolean ready;
 
     @Override
     public void onEnable() {
@@ -63,11 +65,21 @@ public final class InvSync extends JavaPlugin {
         this.settings = new Settings(getConfig());
         this.messages = new Messages(getConfig().getConfigurationSection("messages"));
 
+        // Keep logins closed if storage or recovery fails during startup.
+        getServer().getPluginManager().registerEvents(new org.bukkit.event.Listener() {
+            @org.bukkit.event.EventHandler(priority = org.bukkit.event.EventPriority.HIGHEST)
+            public void checkStorage(org.bukkit.event.player.AsyncPlayerPreLoginEvent event) {
+                if (!ready) {
+                    event.disallow(org.bukkit.event.player.AsyncPlayerPreLoginEvent.Result.KICK_OTHER,
+                            messages.plain("kick-database"));
+                }
+            }
+        }, this);
+
         try {
             this.localStore = new LocalStore(getDataFolder());
         } catch (IOException e) {
             getLogger().log(Level.SEVERE, "Could not create the plugin folder", e);
-            getServer().getPluginManager().disablePlugin(this);
             return;
         }
 
@@ -77,7 +89,6 @@ public final class InvSync extends JavaPlugin {
         } catch (SQLException e) {
             reportDatabaseFailure(e);
             database.close();
-            getServer().getPluginManager().disablePlugin(this);
             return;
         }
 
@@ -85,7 +96,17 @@ public final class InvSync extends JavaPlugin {
         this.economy = EconomyService.create(this, store);
         this.sync = new SyncService(this, store, localStore, economy);
 
-        recoverFromCrash();
+        this.recovery = new PendingRetryTask(getLogger(), store, localStore);
+        try {
+            recovery.replay();
+            int released = store.releaseOwnAfterCrash();
+            if (released > 0) {
+                getLogger().info("Recovered " + released + " previous session claim(s).");
+            }
+        } catch (IOException | SQLException e) {
+            getLogger().log(Level.SEVERE, "Inventory recovery did not finish. Logins remain closed.", e);
+            return;
+        }
 
         boolean configurationPhase = ConfigurationListener.available();
         getServer().getPluginManager().registerEvents(
@@ -111,6 +132,7 @@ public final class InvSync extends JavaPlugin {
             BStatsSetup.setup(this, BSTATS_ID, settings, localStore, economy);
         }
 
+        ready = true;
         getLogger().info("InvSYNC ready. Server id: " + store.serverId());
     }
 
@@ -169,22 +191,6 @@ public final class InvSync extends JavaPlugin {
         }
     }
 
-    /**
-     * Rows this server still owns belong to a crashed session. They would stay
-     * claimed and lock those players out network wide until the stale timeout.
-     */
-    private void recoverFromCrash() {
-        try {
-            int released = store.releaseOwnAfterCrash();
-            if (released > 0) {
-                getLogger().warning("Released " + released
-                        + " player(s) still claimed from a previous run. Looks like this server did not shut down cleanly.");
-            }
-        } catch (SQLException e) {
-            getLogger().log(Level.WARNING, "Could not clean up ownership from the previous run", e);
-        }
-    }
-
     private void scheduleTasks() {
         if (settings.autoSaveEnabled) {
             long ticks = settings.autoSaveMinutes * 60L * 20L;
@@ -195,7 +201,7 @@ public final class InvSync extends JavaPlugin {
         scheduler.asyncTimer(new HeartbeatTask(this, sync, store, localStore), 20L, 20L);
 
         long retryTicks = settings.pendingRetrySeconds * 20L;
-        scheduler.asyncTimer(new PendingRetryTask(this, store, localStore), 20L * 20L, retryTicks);
+        scheduler.asyncTimer(recovery, 20L * 20L, retryTicks);
 
         // Logins that never turned into a join keep their data claimed.
         scheduler.globalTimer(sync::expireStaleLogins, 20L * 15L, 20L * 15L);

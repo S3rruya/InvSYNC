@@ -26,6 +26,12 @@ import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
 
 import java.nio.charset.StandardCharsets;
+import java.nio.file.Path;
+import java.nio.file.Files;
+import java.io.DataOutputStream;
+import java.util.logging.Logger;
+import org.junit.jupiter.api.io.TempDir;
+import de.empireblocks.invsync.task.PendingRetryTask;
 import java.util.List;
 import java.util.UUID;
 import java.util.concurrent.Callable;
@@ -311,6 +317,87 @@ class OwnershipTest {
         assertEquals(1, serverA.removeInactive(30));
         assertNull(serverA.load(forgotten));
         assertNotNull(serverA.load(active));
+    }
+
+
+    @Test
+    void parkedAutosaveKeepsOwnershipUntilTheFinalQuit(@TempDir Path folder) throws Exception {
+        UUID player = UUID.randomUUID();
+        LocalStore disk = new LocalStore(folder.toFile());
+        serverA.acquire(player, "Traveler");
+        var auto = serverA.reserveWrite(player, false);
+        disk.queuePending(player, "Traveler", 1, auto, payload("in the arena"));
+        new PendingRetryTask(Logger.getAnonymousLogger(), serverA, disk).replay();
+        assertEquals(0, disk.pendingCount());
+        assertEquals(PlayerStore.Ownership.BUSY, serverB.acquire(player, "Traveler"));
+        var quit = serverA.reserveWrite(player, true);
+        disk.queuePending(player, "Traveler", 1, quit, payload("left the arena"));
+        new PendingRetryTask(Logger.getAnonymousLogger(), serverA, disk).replay();
+        assertEquals(PlayerStore.Ownership.TAKEN, serverB.acquire(player, "Traveler"));
+        assertArrayEqualsUtf8("left the arena", serverB.load(player).payload());
+    }
+
+    @Test
+    void laterCapturesAndNewVisitsKeepTheirInventory(@TempDir Path folder) throws Exception {
+        UUID player = UUID.randomUUID();
+        LocalStore disk = new LocalStore(folder.toFile());
+        serverA.acquire(player, "Traveler");
+        var first = serverA.reserveWrite(player, false);
+        var second = serverA.reserveWrite(player, false);
+        disk.queuePending(player, "Traveler", 1, first, payload("first"));
+        assertEquals(PlayerStore.SaveResult.APPLIED, serverA.save(player, "Traveler", payload("second"), 1, second));
+        assertEquals(PlayerStore.SaveResult.ALREADY_APPLIED, serverA.save(player, "Traveler", payload("second"), 1, second));
+        var replay = new PendingRetryTask(Logger.getAnonymousLogger(), serverA, disk);
+        replay.replay();
+        assertArrayEqualsUtf8("second", serverA.load(player).payload());
+        assertEquals(1, serverA.load(player).revision());
+
+        var quit = serverA.reserveWrite(player, true);
+        serverA.save(player, "Traveler", payload("quit"), 1, quit);
+        disk.queuePending(player, "Traveler", 1, quit, payload("quit"));
+        serverB.acquire(player, "Traveler");
+        serverB.save(player, "Traveler", payload("other arena"), 1, true);
+        serverA.acquire(player, "Traveler");
+        replay.replay();
+        serverA.release(player, first.lease());
+        assertEquals("server-a", serverB.holderOf(player));
+        assertArrayEqualsUtf8("other arena", serverA.load(player).payload());
+    }
+
+    @Test
+    void startupReplaysBeforeReleasingAbandonedSessions(@TempDir Path folder) throws Exception {
+        UUID player = UUID.randomUUID();
+        LocalStore disk = new LocalStore(folder.toFile());
+        serverA.acquire(player, "Traveler");
+        var auto = serverA.reserveWrite(player, false);
+        disk.queuePending(player, "Traveler", 1, auto, payload("survived restart"));
+        PlayerStore restarted = database.storeFor("server-a");
+        new PendingRetryTask(Logger.getAnonymousLogger(), restarted, disk).replay();
+        restarted.releaseOwnAfterCrash();
+        assertEquals(PlayerStore.Ownership.TAKEN, serverB.acquire(player, "Traveler"));
+        assertArrayEqualsUtf8("survived restart", serverB.load(player).payload());
+    }
+
+    @Test
+    void legacyQueueIsPreservedForRestore(@TempDir Path folder) throws Exception {
+        UUID player = UUID.randomUUID();
+        LocalStore disk = new LocalStore(folder.toFile());
+        serverA.acquire(player, "Traveler");
+        serverA.save(player, "Traveler", payload("current"), 1, false);
+        byte[] previous = payload("previous");
+        try (var output = new DataOutputStream(Files.newOutputStream(folder.resolve("pending").resolve(player + "-1.pending")))) {
+            output.writeInt(0x494E5350);
+            output.writeUTF(player.toString());
+            output.writeUTF("Traveler");
+            output.writeInt(1);
+            output.writeInt(previous.length);
+            output.write(previous);
+        }
+        new PendingRetryTask(Logger.getAnonymousLogger(), serverA, disk).replay();
+        assertEquals(0, disk.pendingCount());
+        assertArrayEqualsUtf8("current", serverA.load(player).payload());
+        assertArrayEqualsUtf8("previous", disk.readBackup(disk.listBackups(player).get(0)));
+        assertEquals("server-a", serverB.holderOf(player));
     }
 
     private void backdateLastSeen(UUID player) throws Exception {

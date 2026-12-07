@@ -1,4 +1,10 @@
 <div align="center">
+
+## SpaceCraft fork
+
+Based on [LucasTHCR/InvSYNC 1.2.1](https://codeberg.org/LucasTHCR/InvSYNC). Each login gets a new database lease. Autosaves and final saves carry that lease and a capture sequence through disk recovery. A secondary arena can set `safety.seed-local-data: false` so the first inventory always comes from the main server. Use distinct server IDs and upgrade every backend sharing the database together. Back up the database and pending folders before upgrading. Unversioned pending files are retained as manual local backups.
+
+On Windows, `python scripts/windows-lab.py "<MariaDB bin directory>" mvn.cmd clean verify` exercises the real database in a disposable local instance.
   <img src="assets/logo.png" alt="InvSYNC" width="128" height="128">
 
 [![Discord](https://img.shields.io/badge/Discord-dc.gg%2Fpaperstream-5865F2?style=flat-square&logo=discord&logoColor=white)](https://dc.gg/paperstream)

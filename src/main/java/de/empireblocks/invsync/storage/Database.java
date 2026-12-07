@@ -110,6 +110,9 @@ public final class Database {
                     ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4
                     """.formatted(playersTable()));
 
+            ensureColumn(connection, "lease_id", "CHAR(36) NULL");
+            ensureColumn(connection, "write_seq", "BIGINT NOT NULL DEFAULT 0");
+
             statement.executeUpdate("""
                     CREATE TABLE IF NOT EXISTS %s (
                       id          BIGINT       NOT NULL AUTO_INCREMENT PRIMARY KEY,
@@ -134,6 +137,25 @@ public final class Database {
                       INDEX idx_uuid_created (uuid, created_at)
                     ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4
                     """.formatted(economyLogTable()));
+        }
+    }
+
+    private void ensureColumn(Connection connection, String column, String definition) throws SQLException {
+        try (var columns = connection.getMetaData().getColumns(connection.getCatalog(), null, playersTable(), column)) {
+            while (columns.next()) {
+                if (playersTable().equalsIgnoreCase(columns.getString("TABLE_NAME"))
+                        && column.equalsIgnoreCase(columns.getString("COLUMN_NAME"))) {
+                    return;
+                }
+            }
+        }
+        try (Statement statement = connection.createStatement()) {
+            statement.executeUpdate("ALTER TABLE " + playersTable() + " ADD COLUMN " + column + " " + definition);
+        } catch (SQLException error) {
+            // Two backends can migrate the shared database at the same time.
+            if (error.getErrorCode() != 1060) {
+                throw error;
+            }
         }
     }
 

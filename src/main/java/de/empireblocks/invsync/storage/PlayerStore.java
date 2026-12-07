@@ -29,6 +29,8 @@ import java.util.Collection;
 import java.util.Collections;
 import java.util.List;
 import java.util.UUID;
+import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.atomic.AtomicLong;
 
 /**
  * All SQL. Ownership is a row level lock held by a server id, taken on login
@@ -54,6 +56,23 @@ public final class PlayerStore {
     public record SnapshotInfo(long id, String reason, long createdAt) {
     }
 
+    public record WriteTicket(UUID lease, long sequence, boolean release) {
+        public WriteTicket {
+            if (lease == null || sequence <= 0) {
+                throw new IllegalArgumentException("A write needs a lease and a positive sequence");
+            }
+        }
+    }
+
+    public enum SaveResult { APPLIED, ALREADY_APPLIED, SUPERSEDED }
+
+    private record Claim(UUID lease, AtomicLong sequence) {
+        Claim() {
+            this(UUID.randomUUID(), new AtomicLong());
+        }
+    }
+
+    private final ConcurrentHashMap<UUID, Claim> claims = new ConcurrentHashMap<>();
     private final Database database;
     /** Pinned at startup: changing the identity at runtime would orphan every row this server owns. */
     private final String serverId;
@@ -77,58 +96,83 @@ public final class PlayerStore {
     // ------------------------------------------------------------ ownership
 
     public Ownership acquire(UUID uuid, String name) throws SQLException {
+        Claim claim = new Claim();
         long now = System.currentTimeMillis();
         try (Connection connection = database.connection()) {
             try (PreparedStatement insert = connection.prepareStatement(
                     "INSERT IGNORE INTO " + database.playersTable()
-                            + " (uuid, name, revision, data_version, holder, held_since, last_seen)"
-                            + " VALUES (?, ?, 0, 0, ?, ?, ?)")) {
+                            + " (uuid, name, revision, data_version, holder, held_since, last_seen, lease_id)"
+                            + " VALUES (?, ?, 0, 0, ?, ?, ?, ?)")) {
                 insert.setString(1, uuid.toString());
                 insert.setString(2, name);
                 insert.setString(3, serverId);
                 insert.setLong(4, now);
                 insert.setLong(5, now);
+                insert.setString(6, claim.lease().toString());
                 if (insert.executeUpdate() == 1) {
+                    claims.put(uuid, claim);
                     return Ownership.TAKEN_FIRST_JOIN;
                 }
             }
 
-            // Free, already ours, or abandoned by a server that died holding it.
+            // Free, or abandoned by a server that died holding it.
             try (PreparedStatement update = connection.prepareStatement(
                     "UPDATE " + database.playersTable()
-                            + " SET holder = ?, held_since = ?, name = ?"
-                            + " WHERE uuid = ? AND (holder IS NULL OR holder = ? OR held_since < ?)")) {
+                            + " SET holder = ?, held_since = ?, name = ?, lease_id = ?, write_seq = 0"
+                            + " WHERE uuid = ? AND (holder IS NULL OR held_since < ?)")) {
                 update.setString(1, serverId);
                 update.setLong(2, now);
                 update.setString(3, name);
-                update.setString(4, uuid.toString());
-                update.setString(5, serverId);
+                update.setString(4, claim.lease().toString());
+                update.setString(5, uuid.toString());
                 update.setLong(6, now - settings.ownershipStaleAfterMs);
-                return update.executeUpdate() == 1 ? Ownership.TAKEN : Ownership.BUSY;
+                if (update.executeUpdate() != 1) {
+                    return Ownership.BUSY;
+                }
+                claims.put(uuid, claim);
+                return Ownership.TAKEN;
             }
         }
     }
 
     /** Ignores the current holder. Only for /invsync unlock and the takeover fallback. */
     public void forceAcquire(UUID uuid) throws SQLException {
+        Claim claim = new Claim();
         long now = System.currentTimeMillis();
         try (Connection connection = database.connection();
              PreparedStatement statement = connection.prepareStatement(
-                     "UPDATE " + database.playersTable() + " SET holder = ?, held_since = ? WHERE uuid = ?")) {
+                     "UPDATE " + database.playersTable() + " SET holder = ?, held_since = ?, lease_id = ?, write_seq = 0 WHERE uuid = ?")) {
             statement.setString(1, serverId);
             statement.setLong(2, now);
-            statement.setString(3, uuid.toString());
-            statement.executeUpdate();
+            statement.setString(3, claim.lease().toString());
+            statement.setString(4, uuid.toString());
+            if (statement.executeUpdate() != 1) {
+                throw new SQLException("Player row disappeared during takeover");
+            }
+            claims.put(uuid, claim);
         }
     }
 
+    public UUID detach(UUID uuid) {
+        Claim claim = claims.remove(uuid);
+        return claim == null ? null : claim.lease();
+    }
+
     public void release(UUID uuid) throws SQLException {
+        release(uuid, detach(uuid));
+    }
+
+    public void release(UUID uuid, UUID lease) throws SQLException {
+        if (lease == null) {
+            return;
+        }
         try (Connection connection = database.connection();
              PreparedStatement statement = connection.prepareStatement(
                      "UPDATE " + database.playersTable()
-                             + " SET holder = NULL, held_since = NULL WHERE uuid = ? AND holder = ?")) {
+                             + " SET holder = NULL, held_since = NULL WHERE uuid = ? AND holder = ? AND lease_id = ?")) {
             statement.setString(1, uuid.toString());
             statement.setString(2, serverId);
+            statement.setString(3, lease.toString());
             statement.executeUpdate();
         }
     }
@@ -225,27 +269,54 @@ public final class PlayerStore {
      * @return false if ownership was lost. Do not retry: another server holds newer data.
      */
     public boolean save(UUID uuid, String name, byte[] payload, int dataVersion, boolean release) throws SQLException {
+        WriteTicket ticket = reserveWrite(uuid, release);
+        return ticket != null && save(uuid, name, payload, dataVersion, ticket) == SaveResult.APPLIED;
+    }
+
+    /** Reserve on the owning entity thread, before compression or JDBC can reorder captures. */
+    public WriteTicket reserveWrite(UUID uuid, boolean release) {
+        Claim claim = release ? claims.remove(uuid) : claims.get(uuid);
+        return claim == null ? null : new WriteTicket(claim.lease(), claim.sequence().incrementAndGet(), release);
+    }
+
+    public SaveResult save(UUID uuid, String name, byte[] payload, int dataVersion, WriteTicket ticket)
+            throws SQLException {
         try (Connection connection = database.connection();
              PreparedStatement statement = connection.prepareStatement(
                      "UPDATE " + database.playersTable()
                              + " SET name = ?, payload = ?, data_version = ?, revision = revision + 1,"
-                             + "     last_seen = ?, holder = ?, held_since = ?"
-                             + " WHERE uuid = ? AND holder = ?")) {
+                             + "     last_seen = ?, holder = ?, held_since = ?, write_seq = ?"
+                             + " WHERE uuid = ? AND holder = ? AND lease_id = ? AND write_seq < ?")) {
             long now = System.currentTimeMillis();
             statement.setString(1, name);
             statement.setBytes(2, payload);
             statement.setInt(3, dataVersion);
             statement.setLong(4, now);
-            if (release) {
+            if (ticket.release()) {
                 statement.setNull(5, java.sql.Types.VARCHAR);
                 statement.setNull(6, java.sql.Types.BIGINT);
             } else {
                 statement.setString(5, serverId);
                 statement.setLong(6, now);
             }
-            statement.setString(7, uuid.toString());
-            statement.setString(8, serverId);
-            return statement.executeUpdate() == 1;
+            statement.setLong(7, ticket.sequence());
+            statement.setString(8, uuid.toString());
+            statement.setString(9, serverId);
+            statement.setString(10, ticket.lease().toString());
+            statement.setLong(11, ticket.sequence());
+            if (statement.executeUpdate() == 1) {
+                return SaveResult.APPLIED;
+            }
+            // A committed update can lose its acknowledgement before the file was removed.
+            try (PreparedStatement check = connection.prepareStatement("SELECT write_seq FROM "
+                    + database.playersTable() + " WHERE uuid = ? AND lease_id = ?")) {
+                check.setString(1, uuid.toString());
+                check.setString(2, ticket.lease().toString());
+                try (ResultSet row = check.executeQuery()) {
+                    return row.next() && row.getLong(1) == ticket.sequence()
+                            ? SaveResult.ALREADY_APPLIED : SaveResult.SUPERSEDED;
+                }
+            }
         }
     }
 
